@@ -152,6 +152,14 @@ export const config = {
   redisUrl: (process.env.REDIS_URL ?? '').trim(),
   /** Grace window (ms) after a question locks during which a late submit is still accepted */
   graceMs: 1500,
+  /**
+   * Extra allowance (ms) for an answer the student's device submitted by itself
+   * when the timer ran out. The device fires just before the deadline, so this
+   * only has to cover the round trip — but a phone on a weak connection needs
+   * more than the in-flight grace alone. The question's lock is held back by
+   * the same amount, so these submissions land before results unseal.
+   */
+  autoSubmitGraceMs: nonNegativeInt(process.env.AUTO_SUBMIT_GRACE_MS, 2_000),
   /** Development-only allowance for offline answer delivery after a deadline. */
   offlineSyncGraceMs: resolveOfflineSyncGraceMs(),
   /** Explicitly trusted proxy addresses/subnets; an empty list trusts no proxy headers. */

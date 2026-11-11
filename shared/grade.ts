@@ -1,51 +1,9 @@
 import type { Grade, LeaderboardEntry, Question, QuestionStat, QuestionType, Response } from './types';
+import { EMPTY_MATCH, keyAward, keyPointsOf, matchAnswerKey, requestedKeyCount, type KeyMatch } from './answerKey';
+import { contentTokens, countWords, editDistance, hasDevanagari, normalise, stem } from './text';
 
-/** Devanagari script (Hindi, Marathi, Sanskrit …). */
-const DEVANAGARI = /[\u0900-\u097F]/;
-
-/** True when the text contains Hindi (Devanagari) letters. */
-export function hasDevanagari(text: string): boolean {
-  return DEVANAGARI.test(text ?? '');
-}
-
-/**
- * Normalise a free-text answer for tolerant comparison. Unicode-aware, so a
- * Hindi answer keeps its letters (and vowel signs) instead of collapsing to an
- * empty string; Devanagari digits become ASCII ("२५६" = "256").
- */
-export function normalise(value: string): string {
-  return (value ?? '')
-    .toString()
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/[\u0966-\u096F]/g, (d) => String(d.charCodeAt(0) - 0x0966))
-    .replace(/[\u2018\u2019\u201c\u201d]/g, "'")
-    .replace(/[\u0964\u0965]/g, ' ') // danda । ॥ (Hindi full stops)
-    .replace(/[^\p{L}\p{M}\p{N}\s.'-]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/** Levenshtein distance — used for typo-tolerant fill-in-the-blank grading. */
-function editDistance(a: string, b: string): number {
-  if (a === b) return 0;
-  const m = a.length;
-  const n = b.length;
-  if (!m) return n;
-  if (!n) return m;
-  let prev = new Array<number>(n + 1);
-  let curr = new Array<number>(n + 1);
-  for (let j = 0; j <= n; j++) prev[j] = j;
-  for (let i = 1; i <= m; i++) {
-    curr[0] = i;
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
-    }
-    [prev, curr] = [curr, prev];
-  }
-  return prev[n];
-}
+export { contentTokens, countWords, hasDevanagari, normalise, stem };
+export { keyPointsOf, matchAnswerKey, requestedKeyCount, type KeyMatch } from './answerKey';
 
 /**
  * Dual-mode grading split.
@@ -71,14 +29,6 @@ export function isSubjective(type: QuestionType): boolean {
  *   3. the marks: each mark beyond the first asks for roughly one more sentence
  */
 const MAX_REQUIRED_WORDS = 400;
-
-/** Counts words that carry letters or digits (a lone "=" or "-" is not a word). */
-export function countWords(text: string): number {
-  return (text ?? '')
-    .trim()
-    .split(/\s+/)
-    .filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
-}
 
 /**
  * Minimum words implied by a word limit in the text, or `null` when there is none.
@@ -158,14 +108,40 @@ export function defaultMinAnswerWords(q: SubstanceInput, instructions = ''): num
   return Math.min(MAX_REQUIRED_WORDS, words);
 }
 
+/**
+ * The examiner's own model answer is the standard for this question, so the
+ * word floor must never demand more than the key itself contains. Without this,
+ * a 5-mark question whose printed key is one line asked for ~45 words, and a
+ * student who reproduced that key exactly was capped at partial marks.
+ * `null` when the question has no key to measure against.
+ */
+function referenceWordCeiling(q: SubstanceInput): number | null {
+  const answers = q.acceptedAnswers ?? [];
+  if (answers.length === 0) return null;
+  // Measured on the cleaned marking points, not the raw key: "Any six, 0.5
+  // mark each, e.g. …" is an instruction to the marker, and counting its words
+  // inflated the floor a student had to clear.
+  const points = keyPointsOf(q);
+  const source = points.length > 0 ? points : answers;
+  // Summed, not maximised: a long answer's key is stored one key point per
+  // entry, so the whole model answer is the sum of its points.
+  const words = source.reduce((total, answer) => total + countWords(answer), 0);
+  return words > 0 ? words : null;
+}
+
 /** The word floor that grading enforces for this question (0 = no floor). */
 export function requiredAnswerWords(q: SubstanceInput & { minAnswerWords?: number }): number {
   if (!isSubjective(q.type)) return 0;
   const explicit = q.minAnswerWords;
-  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 0) {
-    return Math.min(MAX_REQUIRED_WORDS * 5, Math.round(explicit));
-  }
-  return defaultMinAnswerWords(q);
+  const base =
+    typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 0
+      ? Math.min(MAX_REQUIRED_WORDS * 5, Math.round(explicit))
+      : defaultMinAnswerWords(q);
+  if (base <= 0) return 0;
+  // A floor above the examiner's own model answer is indefensible — it would
+  // mark the key itself as too short for full marks.
+  const ceiling = referenceWordCeiling(q);
+  return ceiling === null ? base : Math.min(base, ceiling);
 }
 
 export interface SubstanceCap {
@@ -179,12 +155,23 @@ export interface SubstanceCap {
  * The most an answer can score given its length. Below the floor the cap grows
  * in proportion to the words written (snapped down to half marks), with at
  * least half a mark available and always half a mark short of full.
+ *
+ * An answer that covers the examiner's whole key is exempt: it has made every
+ * point the marks are for, so its word count is not evidence of anything. The
+ * cap existed to stop a bare keyword taking full marks, and coverage already
+ * rules that out — a keyword does not cover a model answer. Without the
+ * exemption a complete answer a few words under an automatic floor lost half a
+ * mark the examiner never intended, the same unfairness the key floor removes.
  */
 export function substanceCap(q: SubstanceInput & { minAnswerWords?: number }, answer: string): SubstanceCap {
   const worth = Number.isFinite(q.points) ? q.points : 0;
   const required = requiredAnswerWords(q);
   const words = countWords(answer);
   if (required <= 0 || words >= required || worth <= 0.5) return { cap: worth, words, required };
+  if (isSubjective(q.type)) {
+    const match = matchAnswerKey(q, answer);
+    if (match.verbatim || match.coverage >= 1) return { cap: worth, words, required };
+  }
   const scaled = Math.floor(worth * (words / required) * 2) / 2;
   return { cap: Math.min(worth - 0.5, Math.max(0.5, scaled)), words, required };
 }
@@ -219,20 +206,97 @@ export function gradeForAward(awarded: number): Grade {
   return awarded > 0 ? 'correct' : 'incorrect';
 }
 
+const TRUE_WORDS = new Set(['true', 't', 'yes', 'y', 'correct', 'right', 'सही', 'सत्य', 'हाँ', 'हां']);
+const FALSE_WORDS = new Set(['false', 'f', 'no', 'n', 'incorrect', 'wrong', 'गलत', 'असत्य', 'नहीं']);
+
+/**
+ * Which option a student picked. Devices send the option index as a string, and
+ * that is still the fast path — but a bare `Number()` turned anything else into
+ * `NaN`, which graded a correct choice as wrong with no trace. A letter, a
+ * True/False word, or the option's own text is read too, so the same selection
+ * means the same thing however it reached the server (a replayed draft, an
+ * imported response, a hand-written request).
+ *
+ * `null` when the answer cannot be tied to exactly one option.
+ */
+export function resolveOptionIndex(
+  question: { type: QuestionType; options: string[] },
+  answer: string
+): number | null {
+  const options = question.options ?? [];
+  const raw = (answer ?? '').trim();
+  if (!raw || options.length === 0) return null;
+
+  // 1. The index itself, as every current client sends it.
+  if (/^\d{1,3}$/.test(raw)) {
+    const idx = Number(raw);
+    return idx >= 0 && idx < options.length ? idx : null;
+  }
+
+  const plain = normalise(raw);
+  if (!plain) return null;
+
+  // 2. A single option letter, with or without decoration: "B", "b)", "(c)", "option d".
+  const letter = /^(?:option\s+)?([a-z])\s*[).:\-]?$/.exec(plain);
+  if (letter) {
+    const idx = letter[1].charCodeAt(0) - 97;
+    if (idx >= 0 && idx < options.length) return idx;
+  }
+
+  // 3. True / False written out — including the Hindi words students may type.
+  if (question.type === 'truefalse') {
+    // Combining marks are kept: stripping them turns "सही" into "सह".
+    const word = plain.replace(/[^\p{L}\p{M}]/gu, '');
+    if (TRUE_WORDS.has(word)) return options.findIndex((o) => normalise(o) === 'true');
+    if (FALSE_WORDS.has(word)) return options.findIndex((o) => normalise(o) === 'false');
+  }
+
+  // 4. The option's own text. Only accepted when exactly one option matches,
+  //    so overlapping options ("2" and "2.5") never guess.
+  const exact = options.map((o, i) => ({ i, text: normalise(o) })).filter((o) => o.text && o.text === plain);
+  if (exact.length === 1) return exact[0].i;
+
+  // 5. "A — RAM and ROM": a letter prefix followed by that option's text.
+  const prefixed = /^([a-z])\s*[).:\-]\s*(.+)$/.exec(plain);
+  if (prefixed) {
+    const idx = prefixed[1].charCodeAt(0) - 97;
+    if (idx >= 0 && idx < options.length && normalise(options[idx]) === prefixed[2].trim()) return idx;
+  }
+
+  return null;
+}
+
 /**
  * Automated grading.
- * - mcq / truefalse → option index comparison (answer is the option index as string)
- * - fill / short    → normalised match against accepted answers (typo tolerant ≤ 1 edit for words > 4 chars)
- * - long            → pending manual review (automatically matched only if an accepted answer exists)
- * - short / long without any key → pending (the AI evaluator or a human scores them)
- * - short / long key matches are limited by `substanceCap()` (no full marks for a bare keyword)
+ * - mcq / truefalse → the chosen option, read tolerantly (index, letter, or the
+ *                     option's own text) and compared with the answer key
+ * - fill            → normalised match against accepted answers (typo tolerant ≤ 1 edit for words > 4 chars)
+ * - short / long    → how much of the examiner's key the answer covers
+ *                     (`matchAnswerKey`): full coverage earns full marks, a
+ *                     partial match earns its share
+ * - no key at all   → pending (the AI evaluator or a human scores it); never
+ *                     silently wrong
+ *
+ * The result of this function is a **floor** for subjective answers, not a
+ * ceiling: `server/grading.ts` lets the AI award more, never less. That is the
+ * guarantee that an answer matching the question bank cannot be marked wrong.
  */
-export function gradeAnswer(
-  question: Question,
-  answer: string
-): { grade: Grade; awarded: number } {
+export function gradeAnswer(question: Question, answer: string): { grade: Grade; awarded: number } {
+  return gradeAnswerDetailed(question, answer);
+}
+
+export interface KeyedGrade {
+  grade: Grade;
+  awarded: number;
+  /** How the answer key settled this answer. */
+  via: 'option' | 'exact' | 'contains' | 'close' | 'coverage' | 'no-key' | 'none';
+  /** Written answers only: the key-coverage analysis behind the score. */
+  match: KeyMatch;
+}
+
+export function gradeAnswerDetailed(question: Question, answer: string): KeyedGrade {
   const raw = (answer ?? '').trim();
-  if (!raw) return { grade: 'incorrect', awarded: 0 };
+  if (!raw) return { grade: 'incorrect', awarded: 0, via: 'none', match: EMPTY_MATCH };
 
   // Guards against a question stored with a non-finite `points` value (older
   // records written before the API validated it): NaN here would propagate into
@@ -240,17 +304,51 @@ export function gradeAnswer(
   const worth = Number.isFinite(question.points) ? question.points : 0;
 
   if (question.type === 'mcq' || question.type === 'truefalse') {
-    const idx = Number(raw);
-    const isCorrect = question.correctOptionIndex !== null && idx === question.correctOptionIndex;
-    return { grade: isCorrect ? 'correct' : 'incorrect', awarded: isCorrect ? worth : 0 };
+    // A question nobody gave an answer key to cannot mark anyone wrong — it
+    // waits for the key (or a teacher) instead of zeroing the whole class.
+    if (question.correctOptionIndex === null) {
+      return { grade: 'pending', awarded: 0, via: 'no-key', match: EMPTY_MATCH };
+    }
+    const idx = resolveOptionIndex(question, raw);
+    const isCorrect = idx !== null && idx === question.correctOptionIndex;
+    return {
+      grade: isCorrect ? 'correct' : 'incorrect',
+      awarded: isCorrect ? worth : 0,
+      via: 'option',
+      match: EMPTY_MATCH
+    };
   }
 
   // Without a key there is nothing to compare against — marking every answer
   // wrong would be worse than asking for a human (or AI) judgement.
   if (isSubjective(question.type) && question.acceptedAnswers.length === 0) {
-    return { grade: 'pending', awarded: 0 };
+    return { grade: 'pending', awarded: 0, via: 'no-key', match: EMPTY_MATCH };
   }
 
+  // Short and long answers are marked on how much of the examiner's key they
+  // cover, point by point, instead of on a single all-or-nothing phrase match.
+  if (isSubjective(question.type)) {
+    const match = matchAnswerKey(question, raw);
+    if (match.coverage <= 0) {
+      // A long answer the key cannot credit is a judgement call, not a wrong
+      // answer: it waits for the AI evaluator or a teacher.
+      return {
+        grade: question.type === 'long' ? 'pending' : 'incorrect',
+        awarded: 0,
+        via: question.type === 'long' ? 'no-key' : 'none',
+        match
+      };
+    }
+    const awarded = Math.min(worth, keyAward(question, match));
+    return {
+      grade: awarded > 0 ? 'correct' : 'incorrect',
+      awarded,
+      via: match.verbatim ? 'exact' : 'coverage',
+      match
+    };
+  }
+
+  // Fill in the blank: one short expected answer, matched tolerantly.
   const given = normalise(raw);
   const accepted = question.acceptedAnswers.map(normalise).filter(Boolean);
   const exact = accepted.some((a) => a === given);
@@ -262,7 +360,6 @@ export function gradeAnswer(
   const givenText = ` ${givenWords.join(' ')} `;
   const contains =
     !exact &&
-    question.type !== 'long' &&
     accepted.some((a) => {
       const key = loose(a).join(' ');
       if (key.length < 3) return false;
@@ -272,7 +369,6 @@ export function gradeAnswer(
   const close =
     !exact &&
     !contains &&
-    question.type !== 'long' &&
     accepted.some((a) => {
       if (Math.abs(a.length - given.length) > 2) return false;
       const dist = editDistance(a, given);
@@ -280,16 +376,14 @@ export function gradeAnswer(
     });
 
   if (exact || contains || close) {
-    // Matching the key proves the idea is right, not that the answer is complete:
-    // a one-phrase reply to a multi-mark written question cannot take full marks.
-    if (isSubjective(question.type)) {
-      const { cap } = substanceCap(question, raw);
-      return { grade: 'correct', awarded: Math.min(worth, cap) };
-    }
-    return { grade: 'correct', awarded: worth };
+    return {
+      grade: 'correct',
+      awarded: worth,
+      via: exact ? 'exact' : contains ? 'contains' : 'close',
+      match: EMPTY_MATCH
+    };
   }
-  if (question.type === 'long') return { grade: 'pending', awarded: 0 };
-  return { grade: 'incorrect', awarded: 0 };
+  return { grade: 'incorrect', awarded: 0, via: 'none', match: EMPTY_MATCH };
 }
 
 export function rankResponses(responses: Response[]): LeaderboardEntry[] {

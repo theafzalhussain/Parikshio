@@ -1,10 +1,13 @@
 import type { AiEvaluation, Exam, GradingStatus, Question, Response } from '../shared/types';
 import {
   gradeAnswer,
+  gradeAnswerDetailed,
   gradeForAward,
   hasDevanagari,
   isSubjective,
+  keyPointsOf,
   rankResponses,
+  requestedKeyCount,
   requiredAnswerWords,
   substanceCap
 } from '../shared/grade';
@@ -113,16 +116,46 @@ export function gradingStatus(): GradingStatus {
 function evaluationContext(question: Question): EvaluationContext {
   // Students may have read the Hindi version: the grader sees exactly that wording too.
   const hindi = cachedTranslation(question, 'hi');
+  // The key is sent to the model split into the points it is actually made of,
+  // so a three-mark key reads as three marking points instead of one paragraph
+  // the model has to decompose itself.
+  const points = keyPointsOf(question);
+  const requiredPoints = requestedKeyCount(question);
   return {
     type: question.type === 'long' ? 'long' : 'short',
     prompt: question.prompt,
     topic: question.topic,
     maxPoints: Number.isFinite(question.points) && question.points > 0 ? question.points : 1,
-    referenceAnswers: question.acceptedAnswers,
+    referenceAnswers: points.length > 1 ? points : question.acceptedAnswers,
     explanation: question.explanation ?? '',
     minWords: requiredAnswerWords(question),
+    ...(requiredPoints ? { requiredPoints } : {}),
     ...(hindi ? { translatedPrompt: hindi.prompt } : {})
   };
+}
+
+/**
+ * What the examiner's own key awards this answer. Used as a floor on every
+ * scored path: the AI evaluator may award more than the key, never less.
+ *
+ * This is the rule that keeps the question bank and the live session honest. An
+ * answer that covers what the bank shows as the model answer is worth those
+ * marks by definition, so no model verdict — and no length cap — can take them
+ * away. A Hindi answer is measured on its translation when one exists, the same
+ * text the key grader would have seen.
+ */
+export function keyFloorFor(question: Question, response: Pick<Response, 'answer' | 'answerTranslation'>): number {
+  if (!isSubjective(question.type)) return 0;
+  const texts = [response.answer, response.answerTranslation?.text].filter(
+    (text): text is string => typeof text === 'string' && text.trim().length > 0
+  );
+  let floor = 0;
+  for (const text of texts) {
+    const keyed = gradeAnswerDetailed(question, text);
+    if (keyed.grade === 'correct' && keyed.awarded > floor) floor = keyed.awarded;
+  }
+  const worth = Number.isFinite(question.points) && question.points > 0 ? question.points : 0;
+  return Math.max(0, Math.min(worth, floor));
 }
 
 // ── Hindi answers to key-graded questions ─────────────────────
@@ -205,6 +238,45 @@ function errorMessage(err: unknown): string {
   return (err instanceof Error ? err.message : String(err ?? 'Unknown error')).slice(0, 300);
 }
 
+/**
+ * Raises a score the model marked below what the examiner's key already
+ * awards, and records why. Also clears a length cap the key match has made
+ * irrelevant — an answer that covers every marking point is complete, so its
+ * word count proves nothing.
+ *
+ * A prompt-injection attempt never benefits: the key floor is earned by
+ * covering marking points, and `looksLikeInjection` still flags the answer for
+ * review either way.
+ */
+function applyKeyFloor(
+  question: Question,
+  response: Pick<Response, 'answer' | 'answerTranslation'>,
+  result: EvaluationResult,
+  lengthCap?: NonNullable<AiEvaluation['lengthCap']>
+): { result: EvaluationResult; lengthCap?: NonNullable<AiEvaluation['lengthCap']>; raised: boolean } {
+  const floor = keyFloorFor(question, response);
+  if (floor <= result.score) return { result, lengthCap, raised: false };
+
+  const max = result.maxPoints;
+  const score = Math.min(max, floor);
+  const note = `Score raised to ${score}/${max}: the answer covers the examiner's marking reference, which is worth at least that much.`;
+  const studentNote = 'Your answer matches the expected answer, so those marks are credited.';
+  return {
+    raised: true,
+    // The cap no longer applies: it was a length judgement the key has overruled.
+    lengthCap: score >= (lengthCap?.uncappedScore ?? score) ? undefined : lengthCap,
+    result: {
+      ...result,
+      score,
+      verdict: score >= max ? 'correct' : score <= 0 ? 'incorrect' : 'partial',
+      feedback: `${result.feedback} ${note}`.slice(0, MAX_FEEDBACK_CHARS),
+      studentFeedback: result.studentFeedback
+        ? `${result.studentFeedback} ${studentNote}`.slice(0, MAX_FEEDBACK_CHARS)
+        : studentNote
+    }
+  };
+}
+
 // ── broadcasting ──────────────────────────────────────────────
 /**
  * Publishes a grade change everywhere it matters: the control room row, both
@@ -277,7 +349,12 @@ export function forgetAiWork(responseIds: Set<string>): void {
 function applyResult(response: Response, raw: EvaluationResult, started: number, question: Question): void {
   if (!stillStored(response)) return;
   const ai = response.ai!;
-  const { result, lengthCap } = limitByLength(question, response.answer, raw);
+  const capped = limitByLength(question, response.answer, raw);
+  // The examiner's key has the last word on the downside: whatever the model
+  // thought, an answer that covers the key keeps the marks the key gives it.
+  // Without this, a student could reproduce the model answer shown in the
+  // question bank and still be marked wrong by the evaluator.
+  const { result, lengthCap, raised } = applyKeyFloor(question, response, capped.result, capped.lengthCap);
   const suspicious = result.injectionSuspected || looksLikeInjection(response.answer);
   const evaluation: AiEvaluation = {
     status: 'done',
@@ -290,7 +367,9 @@ function applyResult(response: Response, raw: EvaluationResult, started: number,
     strengths: result.strengths,
     improvements: result.improvements,
     confidence: result.confidence,
-    needsReview: suspicious || result.confidence < config.gemini.reviewBelowConfidence,
+    // The two graders disagreeing is worth a human glance, so a raised score is
+    // flagged alongside low confidence and suspected injection.
+    needsReview: suspicious || raised || result.confidence < config.gemini.reviewBelowConfidence,
     ...(lengthCap ? { lengthCap } : {}),
     attempts: ai.attempts,
     requestedAt: ai.requestedAt,
@@ -324,14 +403,16 @@ function failResponse(response: Response, message: string, model?: string): void
     latencyMs: Date.now() - ai.requestedAt,
     ...(model ? { model } : {})
   };
-  // Fallback: an exact answer-key hit still earns its marks; anything else
-  // waits for a human instead of being marked wrong because the AI was down.
+  // Fallback: whatever the examiner's key awards this answer still stands —
+  // including partial marks for a partly covered key. Only an answer the key
+  // cannot credit at all waits for a human, rather than being marked wrong
+  // because the AI was down.
   const question = db.questionById(response.questionId);
   if (question && response.grade === 'pending' && response.gradedBy !== 'manual') {
-    const fallback = gradeAnswer(question, response.answerTranslation?.text ?? response.answer);
-    if (fallback.grade === 'correct') {
+    const floor = keyFloorFor(question, response);
+    if (floor > 0) {
       response.grade = 'correct';
-      response.awarded = fallback.awarded;
+      response.awarded = floor;
       response.gradedBy = 'key';
       response.gradedAt = Date.now();
     }
@@ -525,6 +606,77 @@ export function requestAiEvaluation(response: Response, options: { silent?: bool
 }
 
 export type BulkScope = 'pending' | 'all';
+
+/**
+ * Re-marks every answer already recorded for a question against its current
+ * answer key.
+ *
+ * Nothing used to do this. A teacher who corrected a key in the question bank
+ * left every answer already submitted frozen on the old verdict, so the bank
+ * showed the right answer while the session insisted the student was wrong —
+ * the exact complaint this sweep exists to fix. Run it whenever a key changes.
+ *
+ * Rules:
+ *   • A score a teacher set by hand is never touched.
+ *   • Objective answers are simply re-read against the new key.
+ *   • A written answer keeps the better of its AI score and what the new key
+ *     awards, so a correction can raise a grade but an AI judgement is not
+ *     thrown away.
+ *   • An answer the new key cannot settle, and that has no AI result, goes back
+ *     to pending for the evaluator or a teacher.
+ */
+export function regradeQuestion(question: Question): { changed: number; examIds: string[] } {
+  const touched = new Set<string>();
+  let changed = 0;
+
+  for (const response of db.responsesByQuestion(question.id)) {
+    if (response.gradedBy === 'manual') continue;
+    const before = { grade: response.grade, awarded: response.awarded };
+
+    let grade: Response['grade'];
+    let awarded: number;
+    let gradedBy: Response['gradedBy'];
+
+    if (isSubjective(question.type)) {
+      const floor = keyFloorFor(question, response);
+      const aiScore = response.ai?.status === 'done' && response.gradedBy === 'ai' ? (response.ai.score ?? 0) : null;
+      if (aiScore === null && floor <= 0) {
+        // Nothing can settle it right now; the AI queue or a teacher will.
+        grade = 'pending';
+        awarded = 0;
+        gradedBy = undefined;
+      } else {
+        awarded = Math.max(aiScore ?? 0, floor);
+        grade = gradeForAward(awarded);
+        gradedBy = floor >= (aiScore ?? 0) && floor > 0 ? 'key' : 'ai';
+      }
+    } else {
+      const keyed = gradeAnswer(question, response.answerTranslation?.text ?? response.answer);
+      grade = keyed.grade;
+      awarded = keyed.awarded;
+      gradedBy = keyed.grade === 'pending' ? undefined : 'key';
+    }
+
+    const worth = Number.isFinite(question.points) && question.points > 0 ? question.points : 0;
+    awarded = Math.max(0, Math.min(worth, awarded));
+    if (before.grade === grade && before.awarded === awarded) continue;
+
+    response.grade = grade;
+    response.awarded = awarded;
+    response.gradedAt = Date.now();
+    if (gradedBy) response.gradedBy = gradedBy;
+    else delete response.gradedBy;
+    persist('responses', asPersistable(response));
+    broadcastGradeChange(response, true);
+    changed++;
+    touched.add(response.examId);
+  }
+
+  if (changed) {
+    console.info(`[regrade] question ${question.id}: ${changed} response(s) re-marked against the updated key`);
+  }
+  return { changed, examIds: [...touched] };
+}
 
 /**
  * Queues every subjective response of a session.

@@ -39,6 +39,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Avatar, GradePill, Loading, StatusPill, TypePill, typeLabel } from '@/components/ui/Pills';
 import { useToast } from '@/components/ui/Toast';
 import { api, ApiError, cx, fmtMs, fmtRelative } from '@/lib/api';
+import { answerKeyStatus } from '@shared/grade';
 import { classroomResultMessage } from '@/lib/classroom';
 import { useServerClock, useSocket } from '@/lib/socket';
 import type {
@@ -378,10 +379,19 @@ export default function ControlRoomPage() {
    */
   const shownIds = useMemo(() => new Set(detail?.exam.answersShown ?? []), [detail?.exam.answersShown]);
   const runningId = active && !active.locked ? active.questionId : null;
-  const canPush = (q: Question) => q.id === runningId || !shownIds.has(q.id);
-  const nextToPush = active ? queued.slice(active.index).find((q) => !shownIds.has(q.id)) ?? null : null;
-  const firstToPush = queued.find((q) => !shownIds.has(q.id)) ?? null;
-  const pushableSelected = queued.filter((q) => selected.includes(q.id) && !shownIds.has(q.id) && q.id !== runningId);
+  /**
+   * A question with no answer key cannot be marked, so the server refuses to
+   * push it. Mirroring that here means the button explains the problem instead
+   * of failing when pressed.
+   */
+  const aiOn = detail?.grading.ai.enabled ?? false;
+  const hasKey = (q: Question) => answerKeyStatus(q, aiOn) !== 'missing';
+  const canPush = (q: Question) => hasKey(q) && (q.id === runningId || !shownIds.has(q.id));
+  const nextToPush = active ? queued.slice(active.index).find((q) => !shownIds.has(q.id) && hasKey(q)) ?? null : null;
+  const firstToPush = queued.find((q) => !shownIds.has(q.id) && hasKey(q)) ?? null;
+  const pushableSelected = queued.filter(
+    (q) => selected.includes(q.id) && !shownIds.has(q.id) && q.id !== runningId && hasKey(q)
+  );
 
   /** Student IDs by account id: the session snapshot plus whatever arrived live since. */
   const studentCodes = useMemo(() => {
@@ -998,7 +1008,9 @@ export default function ControlRoomPage() {
                             title={
                               canPush(q)
                                 ? undefined
-                                : 'Students have already seen the answer to this question, so it cannot be pushed again'
+                                : !hasKey(q)
+                                  ? 'This question has no answer key, so nothing could mark it. Set its answer in the question bank first.'
+                                  : 'Students have already seen the answer to this question, so it cannot be pushed again'
                             }
                           >
                             {isActive ? 'Re-push' : 'Push'}

@@ -35,6 +35,7 @@ import {
   gradingStatus,
   previewEvaluation,
   queueExamAiEvaluations,
+  regradeQuestion,
   requestAiEvaluation,
   type BulkScope
 } from './grading';
@@ -1046,28 +1047,53 @@ function validateQuestion(input: Partial<QuestionInput>, options: { allowMissing
 }
 
 /**
+ * Drops blank option slots and moves the answer key with them.
+ *
+ * Without the remap, saving a question whose second option was left empty
+ * shifted every later option up one place while `correctOptionIndex` stayed
+ * put — so the question bank highlighted one option and grading accepted a
+ * different one. The edit form seeds empty slots, so this happens on an
+ * ordinary edit, not just a malformed import.
+ */
+export function compactOptions(
+  options: readonly unknown[] | undefined,
+  correctOptionIndex: number | null | undefined
+): { options: string[]; correctOptionIndex: number | null } {
+  const kept: { text: string; from: number }[] = [];
+  (options ?? []).forEach((option, i) => {
+    const text = String(option ?? '').trim();
+    if (text) kept.push({ text, from: i });
+  });
+  if (correctOptionIndex === null || correctOptionIndex === undefined || !Number.isInteger(Number(correctOptionIndex))) {
+    return { options: kept.map((o) => o.text), correctOptionIndex: null };
+  }
+  const moved = kept.findIndex((o) => o.from === Number(correctOptionIndex));
+  return { options: kept.map((o) => o.text), correctOptionIndex: moved < 0 ? null : moved };
+}
+
+/**
  * Builds the stored shape from already-validated input. Both create and update
  * go through this, so a `PATCH` can never write a field the validator did not see.
  */
 function questionFieldsFrom(input: QuestionInput, options: { allowMissingKey?: boolean } = {}) {
   const keyMissing = input.correctOptionIndex === null || input.correctOptionIndex === undefined;
+  const mcq = input.type === 'mcq' ? compactOptions(input.options, input.correctOptionIndex) : null;
   return {
     type: input.type,
     prompt: String(input.prompt).trim(),
     topic: String(input.topic ?? 'General').trim().slice(0, 80) || 'General',
     difficulty: (['easy', 'medium', 'hard'] as const).includes(input.difficulty) ? input.difficulty : 'medium',
-    options:
-      input.type === 'truefalse'
-        ? ['True', 'False']
-        : input.type === 'mcq'
-          ? (input.options ?? []).map((o) => String(o).trim()).filter(Boolean)
-          : [],
+    options: input.type === 'truefalse' ? ['True', 'False'] : mcq ? mcq.options : [],
     correctOptionIndex:
-      input.type === 'mcq' || input.type === 'truefalse'
+      input.type === 'mcq'
         ? keyMissing && options.allowMissingKey
           ? null
-          : Number(input.correctOptionIndex ?? 0)
-        : null,
+          : mcq!.correctOptionIndex
+        : input.type === 'truefalse'
+          ? keyMissing && options.allowMissingKey
+            ? null
+            : Number(input.correctOptionIndex ?? 0)
+          : null,
     acceptedAnswers:
       input.type === 'mcq' || input.type === 'truefalse'
         ? []
@@ -1112,6 +1138,11 @@ api.post('/questions', authenticate, requireRole('admin'), (req: AuthedRequest, 
   res.status(201).json({ question });
 });
 
+/** The parts of a question that decide how an answer is marked. */
+function keySignature(q: Question): string {
+  return JSON.stringify([q.type, q.options, q.correctOptionIndex, q.acceptedAnswers, q.points, q.minAnswerWords ?? null]);
+}
+
 api.patch('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
   const question = myQuestion(req, req.params.id);
   if (!question) return res.status(404).json({ error: 'Question not found' });
@@ -1122,9 +1153,14 @@ api.patch('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequ
   const keyRule = { allowMissingKey: keepsMissingKey(question, req.body) };
   const error = validateQuestion(merged, keyRule);
   if (error) return res.status(400).json({ error });
+  const before = keySignature(question);
   Object.assign(question, questionFieldsFrom(merged, keyRule));
   persist('questions', asPersistable(question));
-  res.json({ question });
+  // Answers recorded before this edit were marked against the old key. Nothing
+  // used to revisit them, so correcting a key in the bank left the sessions
+  // that used it still calling correct answers wrong.
+  const regraded = keySignature(question) === before ? 0 : regradeQuestion(question).changed;
+  res.json({ question, regraded });
 });
 
 api.delete('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
@@ -1203,6 +1239,7 @@ api.post('/questions/bulk-update', authenticate, requireRole('admin'), (req: Aut
 
   const updated: Question[] = [];
   const failed: { id: string; error: string }[] = [];
+  let regraded = 0;
   for (const id of ids) {
     const question = myQuestion(req, id);
     if (!question) {
@@ -1216,11 +1253,15 @@ api.post('/questions/bulk-update', authenticate, requireRole('admin'), (req: Aut
       failed.push({ id, error });
       continue;
     }
+    const before = keySignature(question);
     Object.assign(question, questionFieldsFrom(merged, keyRule));
     persist('questions', asPersistable(question));
+    // A bulk change of marks changes what every recorded answer is worth, so
+    // the answers already given are re-marked against the new value.
+    if (keySignature(question) !== before) regraded += regradeQuestion(question).changed;
     updated.push(question);
   }
-  res.json({ ok: true, updated, failed });
+  res.json({ ok: true, updated, failed, regraded });
 });
 
 
@@ -1284,25 +1325,35 @@ function importPaper(args: ImportArgs):
     args.fileName.replace(/\.[a-z0-9]+$/i, '') ||
     'Untitled paper';
 
-  const questions: Question[] = parsed.questions.map((q, index) => ({
-    id: uid('q_'),
-    type: q.type,
-    prompt: q.prompt,
-    topic: args.subject?.trim() || parsed.meta.title || 'Imported paper',
-    difficulty: q.points >= 8 ? 'hard' : q.points >= 4 ? 'medium' : 'easy',
-    options: q.options,
-    correctOptionIndex: q.correctOptionIndex,
-    acceptedAnswers: q.acceptedAnswers,
-    points: q.points,
-    timerSeconds: q.timerSeconds,
-    explanation: q.explanation,
-    ...(isSubjective(q.type) ? { minAnswerWords: q.minAnswerWords } : {}),
-    createdBy: args.user.id,
-    createdAt: Date.now(),
-    sourcePaperId: paperId,
-    sourcePaperName: paperName,
-    sourceIndex: q.number || index + 1
-  }));
+  const questions: Question[] = parsed.questions.map((q, index) => {
+    // The import path writes whatever the regex parser produced, bypassing the
+    // validator the authoring form uses. A blank option slot or an index the
+    // parser could not match would leave a question whose highlighted answer in
+    // the bank is not the one grading accepts, so the key is normalised here.
+    const objective = q.type === 'mcq';
+    const { options, correctOptionIndex } = objective
+      ? compactOptions(q.options, q.correctOptionIndex)
+      : { options: q.type === 'truefalse' ? ['True', 'False'] : [], correctOptionIndex: q.correctOptionIndex };
+    return {
+      id: uid('q_'),
+      type: q.type,
+      prompt: q.prompt,
+      topic: args.subject?.trim() || parsed.meta.title || 'Imported paper',
+      difficulty: q.points >= 8 ? 'hard' : q.points >= 4 ? 'medium' : 'easy',
+      options,
+      correctOptionIndex,
+      acceptedAnswers: q.acceptedAnswers,
+      points: q.points,
+      timerSeconds: q.timerSeconds,
+      explanation: q.explanation,
+      ...(isSubjective(q.type) ? { minAnswerWords: q.minAnswerWords } : {}),
+      createdBy: args.user.id,
+      createdAt: Date.now(),
+      sourcePaperId: paperId,
+      sourcePaperName: paperName,
+      sourceIndex: q.number || index + 1
+    };
+  });
 
   store.questions.push(...questions);
   questions.forEach((question) => persist('questions', asPersistable(question)));
@@ -2188,14 +2239,17 @@ api.post('/student/reveal', authenticate, requireRole('student'), revealLimiter,
 });
 
 api.post('/student/answers', authenticate, requireRole('student'), asyncRoute(async (req: AuthedRequest, res) => {
-  const { examId, questionId, answer, offline } = req.body ?? {};
+  const { examId, questionId, answer, offline, auto } = req.body ?? {};
   const exam = db.examById(String(examId));
   if (!exam) return res.status(404).json({ error: 'Exam not found', code: 'exam-missing' });
   const { submitAnswer } = await import('./engine');
   const result = submitAnswer(exam, req.user!, {
     questionId: String(questionId),
     answer: String(answer ?? ''),
-    offline: offline === true
+    offline: offline === true,
+    // The device ran out of time and sent what the student had written. It only
+    // widens the deadline grace — the answer is graded exactly like any other.
+    auto: auto === true
   });
   // The reason code lets the device decide whether to retry or drop the record,
   // instead of pattern-matching the human-readable message.

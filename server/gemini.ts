@@ -42,6 +42,12 @@ export interface EvaluationContext {
   explanation: string;
   /** Words an answer needs before it can earn full marks (0 = brief answers are fine). */
   minWords: number;
+  /**
+   * Set when the question asks for a choice from the marking reference ("any
+   * six of the following"): giving this many correct points is a complete
+   * answer, even though the reference lists more.
+   */
+  requiredPoints?: number;
   /** The Hindi wording students could switch to, so the grader knows what they read. */
   translatedPrompt?: string;
 }
@@ -205,6 +211,11 @@ function buildPrompt(ctx: EvaluationContext, labelled: { label: string; answer: 
     ctx.minWords > 0
       ? `EXPECTED LENGTH: at least ${ctx.minWords} words for full marks. A correct answer that is much shorter earns partial credit only.`
       : 'EXPECTED LENGTH: a brief answer is acceptable when it is complete and correct.',
+    ...(ctx.requiredPoints && ctx.requiredPoints > 0
+      ? [
+          `HOW MANY POINTS ARE NEEDED: the question asks for any ${ctx.requiredPoints} of the points in the marking reference. An answer that gives ${ctx.requiredPoints} of them correctly is complete and earns full marks — do not deduct for the reference points it did not use.`
+        ]
+      : []),
     '',
     fence('QUESTION:', ctx.prompt, boundary),
     '',

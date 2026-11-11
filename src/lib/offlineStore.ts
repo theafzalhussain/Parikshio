@@ -51,6 +51,12 @@ export interface PendingAnswer {
   /** The question's window, kept so the UI can explain how late a replay is. */
   pushedAt: number;
   endsAt: number;
+  /**
+   * The device submitted this by itself when the timer ran out. Carried through
+   * the queue so a replay still tells the server it was an auto-submit and
+   * keeps the wider deadline grace.
+   */
+  auto?: boolean;
   queuedAt: number;
   attempts: number;
   lastAttemptAt?: number;

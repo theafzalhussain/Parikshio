@@ -50,6 +50,13 @@ type DisplayState = StudentSetItem['state'] | 'saved';
 
 const AUTO_ADVANCE_SECONDS = 5;
 
+/**
+ * Submit a little before the deadline so the request beats it — the same lead
+ * the live-push page uses, for the same reason: the server only accepts a late
+ * answer inside its grace window.
+ */
+const AUTO_SUBMIT_LEAD_MS = 600;
+
 const STATE_META: Record<DisplayState, { label: string; tile: string; chip: string }> = {
   available: {
     label: 'Not started',
@@ -132,6 +139,14 @@ export function SetRunner({
   const [openingId, setOpeningId] = useState<string | null>(null);
   const warned = useRef<string | null>(null);
   const lastOpen = useRef<string | null>(null);
+  /** The question this device already auto-submitted when its timer ran out. */
+  const autoSubmitted = useRef<string | null>(null);
+  /**
+   * `submit` is declared further down (it needs the derived state above it), but
+   * the expiry effects have to call it. A ref keeps the call site honest without
+   * reordering the component or re-creating the effects on every keystroke.
+   */
+  const submitRef = useRef<(options?: { auto?: boolean }) => Promise<void>>();
   /** Remembers which finished question already triggered its auto-advance. */
   const autoFired = useRef<string | null>(null);
 
@@ -183,6 +198,7 @@ export function SetRunner({
     lastOpen.current = id;
     setDraft('');
     warned.current = null;
+    autoSubmitted.current = null;
     if (!id) return;
     setFinished(null);
     setCountdown(null);
@@ -216,13 +232,42 @@ export function SetRunner({
     }
   }, [remaining, running, push]);
 
-  // The timer ran out on the open question before it was submitted.
+  /**
+   * Submit whatever has been written when this student's own timer runs out.
+   *
+   * This effect used to throw the draft away (`clearAnswerDraft`) and mark the
+   * question expired, so a student who had finished writing but not pressed
+   * Submit scored zero. Now the answer is sent and marked like any other, and
+   * only a genuinely empty question is recorded as expired.
+   */
   useEffect(() => {
-    if (openItem && openState === 'expired' && !finished) {
-      setFinished({ questionId: openItem.questionId, outcome: 'expired' });
-      void clearAnswerDraft(userId, exam.id, openItem.questionId);
+    if (!openItem || openState !== 'expired' || finished) return;
+    const questionId = openItem.questionId;
+    if (autoSubmitted.current === questionId) return;
+    autoSubmitted.current = questionId;
+    if (draft.trim() && openItem.question) {
+      void submitRef.current?.({ auto: true });
+      return;
     }
+    setFinished({ questionId, outcome: 'expired' });
+    void clearAnswerDraft(userId, exam.id, questionId);
+    // `draft` is read at the moment of expiry; re-running on every keystroke
+    // would be pointless work and `autoSubmitted` already makes it a no-op.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openItem, openState, finished, userId, exam.id]);
+
+  /**
+   * Fire a little before the deadline so the submission beats it. Mirrors the
+   * live-push page: the clock ticks every 250 ms, so this lands reliably.
+   */
+  useEffect(() => {
+    if (!running || busy || finished || !draft.trim()) return;
+    if (autoSubmitted.current === running.questionId) return;
+    if (remaining > AUTO_SUBMIT_LEAD_MS) return;
+    autoSubmitted.current = running.questionId;
+    void submitRef.current?.({ auto: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remaining, running, busy, finished, draft]);
 
   const open = useCallback(
     async (item: StudentSetItem) => {
@@ -282,54 +327,81 @@ export function SetRunner({
     ? draft.trim().length > 0
     : draft.trim().length > 1);
 
-  async function submit() {
-    if (!running || !canSubmit || !running.question) return;
-    const question = running.question;
+  async function submit(options: { auto?: boolean } = {}) {
+    const auto = options.auto === true;
+    const item = running ?? openItem;
+    if (!item?.question) return;
+    // An auto-submit happens *because* the timer ran out, so it cannot be gated
+    // on the same checks as a student pressing Submit: it only needs something
+    // to send and a question that is not already settled.
+    if (auto) {
+      if (busy || item.state === 'answered' || queuedIds.has(item.questionId) || !draft.trim()) return;
+    } else if (!running || !canSubmit) {
+      return;
+    }
+    const question = item.question;
     const value = question.type === 'mcq' || question.type === 'truefalse' ? draft : draft.trim();
     const committedAt = now;
     setBusy('submit');
     try {
       const res = await api<AnswerReceipt>('/student/answers', {
         method: 'POST',
-        body: { examId: exam.id, questionId: running.questionId, answer: value }
+        body: { examId: exam.id, questionId: item.questionId, answer: value, ...(auto ? { auto: true } : {}) }
       });
       onExam(res.exam);
       onBoard(res.leaderboard);
-      void clearAnswerDraft(userId, exam.id, running.questionId);
-      setFinished({ questionId: running.questionId, outcome: 'answered' });
-      push({
-        kind: 'success',
-        title: 'Answer locked in',
-        body: `Question ${running.index} recorded in ${(res.response.latencyMs / 1000).toFixed(1)}s.`
-      });
+      void clearAnswerDraft(userId, exam.id, item.questionId);
+      setFinished({ questionId: item.questionId, outcome: 'answered' });
+      push(
+        auto
+          ? {
+              kind: 'warn',
+              title: 'Time up — answer submitted for you',
+              body: `Question ${item.index}: you had not pressed Submit, so what you had written was sent and will be marked.`
+            }
+          : {
+              kind: 'success',
+              title: 'Answer locked in',
+              body: `Question ${item.index} recorded in ${(res.response.latencyMs / 1000).toFixed(1)}s.`
+            }
+      );
     } catch (err) {
       if (isTransportFailure(err)) {
         await enqueueAnswer({
           studentId: userId,
           examId: exam.id,
           examCode: exam.code,
-          questionId: running.questionId,
-          questionIndex: running.index,
+          questionId: item.questionId,
+          questionIndex: item.index,
           prompt: question.prompt,
           answer: value,
           clientSubmittedAt: committedAt,
-          pushedAt: running.openedAt ?? committedAt,
-          endsAt: running.deadline ?? committedAt
+          pushedAt: item.openedAt ?? committedAt,
+          endsAt: item.deadline ?? committedAt,
+          ...(auto ? { auto: true } : {})
         });
-        setFinished({ questionId: running.questionId, outcome: 'saved' });
+        setFinished({ questionId: item.questionId, outcome: 'saved' });
         push({
           kind: 'warn',
           title: 'Saved on this device',
           body: 'No connection right now. It will be submitted automatically as soon as you are back online.'
         });
       } else {
-        push({ kind: 'error', title: 'Submission rejected', body: err instanceof ApiError ? err.message : 'Could not submit' });
+        push({
+          kind: 'error',
+          title: auto ? 'Could not submit in time' : 'Submission rejected',
+          body: err instanceof ApiError ? err.message : 'Could not submit'
+        });
+        // An auto-submit the server refused really is an expired question, so
+        // say so rather than leaving the card on screen with no way forward.
+        if (auto) setFinished({ questionId: item.questionId, outcome: 'expired' });
         await reload();
       }
     } finally {
       setBusy(null);
     }
   }
+  submitRef.current = submit;
 
   async function skip() {
     if (!running) return;

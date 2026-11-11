@@ -54,6 +54,14 @@ import { useServerClock, useSocket } from '@/lib/socket';
 import { fmtClock } from '@/lib/time';
 import type { ExamPublic, Grade, LeaderboardEntry, StudentQuestion } from '@shared/types';
 
+/**
+ * Fire the auto-submit this far before the deadline. The server accepts a late
+ * answer only inside its grace window, so leaving at the very last millisecond
+ * would spend the whole budget on the round trip. Half a second of typing is a
+ * fair price for the answer actually arriving.
+ */
+const AUTO_SUBMIT_LEAD_MS = 600;
+
 export default function StudentExamPage() {
   const params = useParams<{ code: string }>();
   const code = (params?.code ?? '').toString().toUpperCase();
@@ -70,6 +78,8 @@ export default function StudentExamPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const warned = useRef<string | null>(null);
+  /** The question whose answer this device already auto-submitted at the buzzer. */
+  const autoFired = useRef<string | null>(null);
   const lastQuestion = useRef<string | null>(null);
   const pendingHiddenReport = useRef(false);
   /** The exam loaded at least once, so a later 404 means it was deleted, not mistyped. */
@@ -288,6 +298,7 @@ export default function StudentExamPage() {
       lastQuestion.current = question.id;
       setDraft('');
       warned.current = null;
+      autoFired.current = null;
     }
   }, [question]);
 
@@ -336,8 +347,21 @@ export default function StudentExamPage() {
     return draft.trim().length > 1;
   }, [question, committed, expired, draft]);
 
-  async function submit() {
-    if (!exam || !question || !active || !canSubmit || !user) return;
+  /**
+   * Fire the auto-submit this far before the deadline. The server accepts a
+   * late answer only inside its grace window, so leaving at the very last
+   * millisecond would spend the whole budget on the round trip. Half a second
+   * of typing is a fair price for the answer actually arriving.
+   */
+
+  async function submit(options: { auto?: boolean } = {}) {
+    const auto = options.auto === true;
+    if (!exam || !question || !active || !user) return;
+    // The manual path is gated on `canSubmit`, which refuses once the clock has
+    // run out. An auto-submit is the opposite case — it exists *because* time
+    // ran out — so it checks only that there is something to send and that
+    // nothing has been committed yet.
+    if (auto ? committed || !draft.trim() : !canSubmit) return;
     const value = question.type === 'mcq' || question.type === 'truefalse' ? draft : draft.trim();
     // Stamped from the server-synced clock, not `Date.now()`, so an answer the
     // outbox replays later is still timed by when the student committed it.
@@ -346,16 +370,24 @@ export default function StudentExamPage() {
     try {
       const res = await api<AnswerReceipt>('/student/answers', {
         method: 'POST',
-        body: { examId: exam.id, questionId: question.id, answer: value }
+        body: { examId: exam.id, questionId: question.id, answer: value, ...(auto ? { auto: true } : {}) }
       });
       setExam(res.exam);
       setBoard(res.leaderboard);
       void clearAnswerDraft(user.id, exam.id, question.id);
-      push({
-        kind: 'success',
-        title: 'Answer locked in',
-        body: `Recorded in ${(res.response.latencyMs / 1000).toFixed(1)}s. Result unlocks when the question closes.`
-      });
+      push(
+        auto
+          ? {
+              kind: 'warn',
+              title: 'Time up — answer submitted for you',
+              body: 'You had not pressed Submit, so what you had written was sent automatically and will be marked.'
+            }
+          : {
+              kind: 'success',
+              title: 'Answer locked in',
+              body: `Recorded in ${(res.response.latencyMs / 1000).toFixed(1)}s. Result unlocks when the question closes.`
+            }
+      );
     } catch (err) {
       // The request never reached the server (no network, or the server is
       // momentarily unreachable) — hand the answer to the outbox instead of
@@ -371,7 +403,8 @@ export default function StudentExamPage() {
           answer: value,
           clientSubmittedAt: committedAt,
           pushedAt: active.pushedAt,
-          endsAt: active.endsAt
+          endsAt: active.endsAt,
+          ...(auto ? { auto: true } : {})
         });
         push({
           kind: 'warn',
@@ -380,13 +413,39 @@ export default function StudentExamPage() {
         });
       } else {
         const message = err instanceof ApiError ? err.message : 'Could not submit';
-        push({ kind: 'error', title: 'Submission rejected', body: message });
+        push({ kind: 'error', title: auto ? 'Could not submit in time' : 'Submission rejected', body: message });
         await load();
       }
     } finally {
       setSubmitting(false);
     }
   }
+
+  /**
+   * Submit whatever has been written when the timer runs out.
+   *
+   * Without this, an answer a student had finished typing but not sent was
+   * simply discarded at zero: the inputs disabled, the Submit button replaced,
+   * and the text left sitting in the device's draft store with nothing to read
+   * it. Now it goes to the server and is marked like any other answer, so a
+   * partial answer earns the partial marks it is worth instead of nothing.
+   *
+   * `autoFired` keys on the question id so a re-render, a re-push or a clock
+   * correction cannot send twice; the server's one-answer-per-question rule is
+   * the backstop.
+   */
+  useEffect(() => {
+    if (!active || !question || committed || active.locked || submitting) return;
+    if (autoFired.current === active.questionId) return;
+    if (remaining > AUTO_SUBMIT_LEAD_MS) return;
+    // An objective answer is one tap; nothing typed means nothing to rescue.
+    if (!draft.trim()) return;
+    autoFired.current = active.questionId;
+    void submit({ auto: true });
+    // `submit` closes over the current draft and is re-created every render, so
+    // listing it here would re-run the effect constantly instead of on expiry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remaining, active, question, committed, submitting, draft]);
 
   const progressPct = active ? Math.round((active.index / active.total) * 100) : 0;
 
@@ -820,6 +879,11 @@ export default function StudentExamPage() {
                     <div className="flex flex-1 items-center gap-2.5 rounded-xl border border-mint-400/25 bg-mint-500/[0.08] px-3.5 py-3">
                       <CircleCheck className="h-4 w-4 shrink-0 text-mint-300" />
                       <p className="text-[13.5px] text-mint-100">
+                        {myAnswer!.autoSubmitted && (
+                          <span className="text-amber-200">
+                            Time ran out, so what you had written was submitted for you.{' '}
+                          </span>
+                        )}
                         {!active.locked
                           ? 'Answer recorded. Result unlocks when the question closes.'
                           : myAnswer!.grade === 'pending'
@@ -846,22 +910,26 @@ export default function StudentExamPage() {
                     <div className="flex flex-1 items-center gap-2.5 rounded-xl border border-ember-500/30 bg-ember-500/[0.08] px-4 py-3">
                       <Lock className="h-4 w-4 shrink-0 text-ember-300" />
                       <p className="text-[13.5px] text-ember-200">
-                        {currentReveal
-                          ? 'Time is up for this question. The correct answer is below.'
-                          : 'Time is up for this question. Wait for the next push.'}
+                        {draft.trim()
+                          ? submitting
+                            ? 'Time is up. Submitting what you had written…'
+                            : 'Time is up. What you had written was submitted for you.'
+                          : currentReveal
+                            ? 'Time is up for this question. The correct answer is below.'
+                            : 'Time is up for this question. Wait for the next push.'}
                       </p>
                     </div>
                   ) : (
                     <>
                       <p className="max-w-sm text-[12.5px] leading-relaxed text-white/55">
                         {outbox.online
-                          ? 'One submission per question · graded automatically for objective answers'
+                          ? 'One submission per question · whatever you have written is sent automatically when the timer ends'
                           : 'Offline — your answer is saved on this device and sent automatically'}
                       </p>
                       <Button
                         variant="gold"
                         size="lg"
-                        onClick={submit}
+                        onClick={() => void submit()}
                         loading={submitting}
                         disabled={!canSubmit}
                         className="w-full px-7 sm:w-auto"

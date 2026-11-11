@@ -363,7 +363,16 @@ export interface ExamPublic {
   active: (ActiveWindow & { question: StudentQuestion }) | null;
   /** The latest self-paced set, from this student's point of view. */
   set: StudentSetView | null;
-  myAnswers: Record<string, { answer: string; grade: Grade; awarded: number }>;
+  myAnswers: Record<
+    string,
+    {
+      answer: string;
+      grade: Grade;
+      awarded: number;
+      /** The device sent this at the buzzer; the student never pressed Submit. */
+      autoSubmitted?: boolean;
+    }
+  >;
   /** Whether this session shows the leaderboard to students. */
   showLeaderboard: boolean;
   /** Question-by-question review, only once the session has ended. */
@@ -440,6 +449,12 @@ export interface Response {
    */
   offline?: boolean;
   syncedAt?: number;
+  /**
+   * The device submitted this by itself when the question's timer ran out — the
+   * student wrote an answer but never pressed Submit. Staff views show it so a
+   * short answer can be read as "ran out of time", not "did not try".
+   */
+  autoSubmitted?: boolean;
   /** How the current grade was produced. Absent on rows that are still pending. */
   gradedBy?: GradingMode;
   /** Epoch ms of the most recent grade change (key, AI or manual). */

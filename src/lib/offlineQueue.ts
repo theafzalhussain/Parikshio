@@ -238,7 +238,8 @@ async function deliver(record: PendingAnswer): Promise<Verdict> {
         examId: record.examId,
         questionId: record.questionId,
         answer: record.answer,
-        offline: true
+        offline: true,
+        ...(record.auto ? { auto: true } : {})
       }
     });
     await forget(record.id);

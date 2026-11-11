@@ -8,7 +8,12 @@
     "build": "next build",
     "start": "cross-env NODE_ENV=production tsx server/index.ts",
     "stop": "node scripts/stop-server.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:grading": "tsx scripts/verify-grading.ts",
+    "verify:grading-abuse": "tsx scripts/verify-grading-abuse.ts",
+    "verify:live-grading": "tsx scripts/verify-live-grading.mts",
+    "verify:auto-submit": "node scripts/verify-auto-submit.mjs",
+    "verify:offline-sync": "node scripts/verify-offline-sync.mjs"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

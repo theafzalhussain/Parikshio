@@ -21,6 +21,7 @@ import type {
   StudentSetView
 } from '../shared/types';
 import {
+  answerKeyStatus,
   buildQuestionStat,
   gradeAnswer,
   gradeForAward,
@@ -36,6 +37,7 @@ import { emitExam, emitStaff, emitUser, examRoom, ioInstance } from './realtime'
 import { buildReveals, onRevealReady, prepareReveal, warmReveal } from './reveal';
 import { studentCodeOf } from './studentCode';
 import {
+  aiGradingEnabled,
   broadcastGradeChange,
   forgetAiWork,
   gradeTranslatedAnswer,
@@ -181,7 +183,10 @@ export function activeWindow(exam: Exam): (ActiveWindow & { question: StudentQue
  * Returns true when the attempt changed.
  */
 function settleAttempt(attempt: QuestionAttempt, now: number): boolean {
-  if (attempt.status !== 'open' || now <= attempt.deadline + config.graceMs) return false;
+  // The auto-submit allowance is part of the window here too: an attempt must
+  // not be settled as expired while the device's end-of-timer submission is
+  // still on its way.
+  if (attempt.status !== 'open' || now <= attempt.deadline + config.graceMs + config.autoSubmitGraceMs) return false;
   attempt.status = 'expired';
   attempt.closedAt = attempt.deadline;
   persistAttempt(attempt);
@@ -308,7 +313,10 @@ export function buildExamPublic(exam: Exam, studentId?: string): ExamPublic {
       myAnswers[r.questionId] = {
         answer: r.answer,
         grade: sealed ? 'pending' : r.grade,
-        awarded: sealed ? 0 : r.awarded
+        awarded: sealed ? 0 : r.awarded,
+        // So the student's own screen can say the answer was sent for them at
+        // the buzzer, and still say it after a reload.
+        ...(r.autoSubmitted ? { autoSubmitted: true } : {})
       };
     }
   }
@@ -454,10 +462,23 @@ export async function pushSet(
   // The live question still on screen would be locked (and its answer shown) by this push.
   const onScreen = exam.current && !exam.current.locked ? exam.current.questionId : null;
   let blocked = 0;
+  const unkeyed: string[] = [];
   for (const entry of entries) {
     const question = db.questionById(String(entry.questionId));
     if (!question) return { ok: false, error: 'One of the selected questions no longer exists' };
     if (exam.answersShown?.includes(question.id) || question.id === onScreen) blocked += 1;
+    // Nothing can mark a question with no answer key, so pushing it would hand
+    // the whole class a zero. Caught here while it is still cheap to fix.
+    if (answerKeyStatus(question, aiGradingEnabled()) === 'missing') unkeyed.push(question.id);
+  }
+  if (unkeyed.length) {
+    return {
+      ok: false,
+      error:
+        unkeyed.length === 1
+          ? 'One of the selected questions has no answer key, so nothing can mark it. Set its answer in the question bank, then push again.'
+          : `${unkeyed.length} of the selected questions have no answer key, so nothing can mark them. Set their answers in the question bank, then push again.`
+    };
   }
   if (blocked) {
     return {
@@ -724,6 +745,19 @@ export async function pushQuestion(
   const extending = exam.current?.questionId === questionId && !exam.current.locked;
   if (!extending && exam.answersShown?.includes(questionId)) return { ok: false, error: ANSWER_SHOWN_ERROR };
 
+  // A question with no answer key cannot be marked: every answer to it would
+  // score zero (or sit pending forever) while the bank shows no correct option.
+  // Refusing the push here is the only place that failure is still cheap to fix.
+  if (answerKeyStatus(question, aiGradingEnabled()) === 'missing') {
+    return {
+      ok: false,
+      error:
+        question.type === 'mcq' || question.type === 'truefalse'
+          ? 'This question has no correct option set, so nothing can mark it. Set the answer in the question bank first.'
+          : 'This question has no accepted answer, so nothing can mark it. Add the expected answer in the question bank first.'
+    };
+  }
+
   // Close the outgoing question properly instead of abandoning it: without this
   // it stays unlocked forever, never emits its final leaderboard, and in-flight
   // answers are rejected as "no longer active".
@@ -759,8 +793,11 @@ export async function pushQuestion(
   const existing = lockTimers.get(exam.id);
   if (existing) clearTimeout(existing);
   // Lock after the grace window so answers that were in flight at the buzzer are
-  // included in the final leaderboard this timer emits.
-  const lockAt = endsAt + config.graceMs;
+  // included in the final leaderboard this timer emits. The auto-submit
+  // allowance is part of that window: a device that submits a half-written
+  // answer at the deadline must beat the lock, or its answer is refused as
+  // expired and the work is lost anyway.
+  const lockAt = endsAt + config.graceMs + config.autoSubmitGraceMs;
   lockTimers.set(
     exam.id,
     setTimeout(() => {
@@ -892,6 +929,13 @@ export interface SubmitPayload {
   answer: string;
   /** The answer was held in the device's offline outbox and is being replayed. */
   offline?: boolean;
+  /**
+   * The device submitted this by itself because the question's timer ran out,
+   * rather than the student pressing Submit. It earns a slightly longer grace
+   * window: the answer was written before the deadline, only its delivery is
+   * racing the buzzer.
+   */
+  auto?: boolean;
 }
 
 interface SubmissionWindow {
@@ -910,7 +954,10 @@ function resolveWindow(
   now: number
 ): { ok: true; window: SubmissionWindow } | { ok: false; code: number; error: string; reason: SubmitRejection } {
   const offline = payload.offline === true;
-  const allowance = offline ? config.offlineSyncGraceMs : 0;
+  // An offline replay and an expiry auto-submit each get their own allowance on
+  // top of the in-flight grace; a student pressing Submit gets neither.
+  const allowance =
+    (offline ? config.offlineSyncGraceMs : 0) + (payload.auto === true ? config.autoSubmitGraceMs : 0);
   const current = exam.current;
 
   if (current && current.questionId === payload.questionId) {
@@ -939,7 +986,6 @@ function resolveWindow(
       reason: 'expired'
     };
   }
-
   // Self-paced set: the window is this student's own, from opening to deadline.
   const set = exam.set;
   if (set && set.items.some((item) => item.questionId === payload.questionId)) {
@@ -1015,13 +1061,23 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
   // Client clocks are untrusted; score latency using the server's receipt time.
   const answeredAt = Math.min(now, endsAt + config.graceMs);
 
-  // Dual-mode grading: objective formats are settled by the answer key right
-  // here; subjective ones are handed to the AI evaluator and start as pending.
-  const useAi = wantsAutoAi(question, payload.answer);
-  const keyed = useAi ? { grade: 'pending' as const, awarded: 0 } : gradeAnswer(question, payload.answer);
+  // Dual-mode grading, key first.
+  //
+  // The answer key is consulted on *every* submission, including the short and
+  // long answers the AI evaluator grades. Whatever it awards becomes a floor
+  // the AI cannot go below (`keyFloorFor` in grading.ts), and an answer that
+  // covers the key completely is settled here and now without spending a model
+  // call on it. This is what keeps a live session and the question bank in
+  // agreement: if the bank shows an answer as correct, answering that way
+  // scores those marks.
+  const keyed = gradeAnswer(question, payload.answer);
+  const worth = Number.isFinite(question.points) && question.points > 0 ? question.points : 0;
+  const settledByKey = keyed.grade === 'correct' && keyed.awarded >= worth;
+  const useAi = !settledByKey && wantsAutoAi(question, payload.answer);
+  const provisional = useAi ? { grade: 'pending' as const, awarded: 0 } : keyed;
   // A Hindi answer to an English key is translated first (async); until then it is pending.
-  const translateFirst = !useAi && needsAnswerTranslation(question, payload.answer, keyed.grade);
-  const { grade, awarded } = translateFirst ? { grade: 'pending' as const, awarded: 0 } : keyed;
+  const translateFirst = !useAi && needsAnswerTranslation(question, payload.answer, provisional.grade);
+  const { grade, awarded } = translateFirst ? { grade: 'pending' as const, awarded: 0 } : provisional;
   const response: Response = {
     id: uid('rsp_'),
     examId: exam.id,
@@ -1037,6 +1093,7 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
     awarded,
     manual: false,
     ...(payload.offline === true ? { offline: true, syncedAt: now } : {}),
+    ...(payload.auto === true ? { autoSubmitted: true } : {}),
     ...(grade !== 'pending' ? { gradedBy: 'key' as const, gradedAt: now } : {})
   };
   store.responses.push(response);

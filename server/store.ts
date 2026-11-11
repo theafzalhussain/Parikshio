@@ -203,6 +203,10 @@ export const db = {
   responsesByExamQuestion(examId: string, questionId: string) {
     return store.responses.filter((r) => r.examId === examId && r.questionId === questionId);
   },
+  /** Every answer to one question, across every session it was used in. */
+  responsesByQuestion(questionId: string) {
+    return store.responses.filter((r) => r.questionId === questionId);
+  },
   responsesByStudent(studentId: string) {
     return store.responses.filter((r) => r.studentId === studentId);
   },
