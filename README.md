@@ -56,7 +56,7 @@ npm install
 npm run dev          # http://localhost:3000
 ```
 
-That is enough — in development, the server boots with a seeded demo: 19 hand-written + 7 paper-imported questions, 3 sessions, 8 students and a live session in progress. Production never seeds demo accounts or assessment data.
+That is enough — in development, the server boots with a seeded demo: 19 hand-written + 7 paper-imported questions, 3 current sessions plus 5 ended sessions from the past five weeks (so Advanced analytics has history to read), 8 students and a live session in progress. Production never seeds demo accounts or assessment data. The demo is only seeded into an empty store, so a development server connected to an existing MongoDB keeps its own data.
 
 ### Demo logins
 
@@ -90,6 +90,8 @@ Without these the platform runs in **ephemeral engine mode** (in-memory store + 
 | `npm run dev` | Express + Socket.io + Next dev server (one process, one port) |
 | `npm run build` / `npm start` | Production build & run |
 | `npm run typecheck` | Strict TypeScript check across client, server and shared code |
+| `npm run verify:paper-gen` | AI paper generator checks: Auto counts, request validation, the quality gate on AI output, printable paper escaping (no server, no Gemini) |
+| `npm run verify:insights` | Advanced analytics checks on a class with known patterns: trends, risk, attendance, gaps, misconceptions (no server) |
 
 ---
 
@@ -128,6 +130,8 @@ analyse workflow:
 | Branded email | `server/email.ts` — the password reset, the team notification and the sender's confirmation share one table-based, inline-styled frame (midnight header, gold "P" monogram, no remote images) with a plain-text part. Sent from `BREVO_SENDER_EMAIL` (`support@parikshio.tech`); `emailFromEnv()` in `server/config.ts` also accepts values pasted as `=support@…`, `"support@…"` or `Name <support@…>` and logs a warning. The address shown on the site and in every `mailto:` link is `CONTACT_EMAIL` in `src/lib/site.ts` |
 | Student dashboard | Level, progress ring, badges and best streak are worked out in the browser from the student's real answers (`src/lib/progress.ts`, `GET /api/student/history` + `/insights`); no extra database fields. 3D depth, tilt and count-up are CSS transforms (`src/components/student/Motion3D.tsx`), pause when off-screen and are switched off for `prefers-reduced-motion` |
 | **Owner console** | `/hq`, linked from nowhere and marked `noindex` — see [Owner console](#owner-console) |
+| **AI question paper generator** | `/admin/generate` — Topic / Subject, Class / Course, difficulty (easy · medium · hard · mixed), checkboxes for MCQ, True / False, Fill in the blanks, Short and Long answers with a count for each, and an **Auto count** switch that picks a balanced paper for the class stage and difficulty (`autoCounts` in `shared/paperGen.ts`, the same rules on the form and the server). `POST /api/papers/generate` asks Gemini for each format in parallel with a strict JSON schema (`server/paperGenerator.ts`); every question passes a quality gate before the teacher sees it (MCQ: 3–6 distinct options and a valid key; True / False: a plain statement with a true-or-false key, and the section balanced between True and False answers; fill-in: exactly one blank that does not print its own answer; written answers: a model answer or key points) and near-duplicates are removed, with any shortfall reported instead of padded. Nothing is stored until the teacher reviews the draft, removes what they do not want and saves it (`POST /api/papers/generate/save`, every question re-checked by the question bank validator). The saved paper opens in the paper workbench like an upload. **Print / PDF** prints a sectioned paper with or without the answer key. Throttled to 12 papers per 10 minutes per faculty account |
+| **Advanced analytics** | `/admin/insights` (`GET /api/admin/insights?days=30\|90\|365\|all&subject=`) — complements the overview with history across the faculty member's own sessions: class average per session with a projection for the next one, participants and weekly activity, topic mastery (gaps, improving or worsening), format and difficulty calibration, most-missed questions and popular wrong options, a speed-against-score chart (rushing · struggling · fluent), a student × topic heatmap, and a **student watchlist** ranked by risk with the reasons and a suggested action for each student, exportable as CSV. Predictions compare each student with the class session by session, so one hard paper does not read as everyone declining (`server/insights.ts`, a pure function with its own checks) |
 | Public pages | Home, `/about`, contact, `/privacy`, `/terms`; `robots.txt`, `sitemap.xml`, web manifest, favicon, Apple touch icon and Open Graph image come from `src/app` file conventions |
 
 ---
@@ -215,6 +219,9 @@ Design decisions worth knowing:
 ```
 POST   /api/auth/login | /register | GET /api/auth/me | /api/auth/demo
 GET    /api/admin/overview
+GET    /api/admin/insights      ?days=30|90|365|all&subject=   trends, gaps, at-risk students
+POST   /api/papers/generate     { topic, course, difficulty, types, counts, auto, notes? } → draft (AI)
+POST   /api/papers/generate/save { title, topic, course, difficulty, questions } → paper
 GET    /api/questions            POST /api/questions
 PATCH  /api/questions/:id        DELETE /api/questions/:id
 GET    /api/exams                POST /api/exams

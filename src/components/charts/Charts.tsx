@@ -248,3 +248,164 @@ export function RadialTimer({
     </div>
   );
 }
+
+/**
+ * Line chart on a fixed 0–max scale, for scores over time. The optional
+ * projected point is joined with a dashed line. Dots are HTML (not SVG) so they
+ * stay round however wide the chart stretches.
+ */
+export function TrendChart({
+  points,
+  projected = null,
+  height = 200,
+  max = 100,
+  accent = chartColors.gold,
+  suffix = '%',
+  className
+}: {
+  points: { label: string; value: number; hint?: string }[];
+  projected?: number | null;
+  height?: number;
+  max?: number;
+  accent?: string;
+  suffix?: string;
+  className?: string;
+}) {
+  const slots = points.length + (projected !== null && points.length > 0 ? 1 : 0);
+  const xAt = (i: number) => (slots <= 1 ? 50 : (i / (slots - 1)) * 100);
+  const yAt = (v: number) => 100 - (Math.max(0, Math.min(max, v)) / max) * 100;
+  const line = points.map((p, i) => `${xAt(i).toFixed(2)},${yAt(p.value).toFixed(2)}`);
+  const last = points.length - 1;
+  const grid = [0, 25, 50, 75, 100].map((g) => (g / 100) * max);
+  const labelEvery = Math.max(1, Math.ceil(slots / 6));
+  return (
+    <div className={cx('w-full', className)}>
+      <div className="relative" style={{ height }}>
+        {grid.map((g) => (
+          <div key={g} className="absolute left-0 right-0 flex items-center" style={{ top: `${yAt(g)}%` }}>
+            <span className="num w-8 -translate-y-1/2 pr-2 text-right text-[10.5px] text-white/35">{Math.round(g)}</span>
+            <span className="h-px flex-1 -translate-y-1/2 border-t border-dashed border-white/[0.07]" />
+          </div>
+        ))}
+        <div className="absolute bottom-0 left-8 right-2 top-0">
+          {points.length > 0 && (
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
+              <defs>
+                <linearGradient id="trend-fill" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0%" stopColor={accent} stopOpacity="0.22" />
+                  <stop offset="100%" stopColor={accent} stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              {points.length > 1 && (
+                <path d={`M${line.join(' L')} L${xAt(last).toFixed(2)},100 L${xAt(0).toFixed(2)},100 Z`} fill="url(#trend-fill)" />
+              )}
+              {points.length > 1 && (
+                <path
+                  d={`M${line.join(' L')}`}
+                  fill="none"
+                  stroke={accent}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+              {projected !== null && (
+                <path
+                  d={`M${xAt(last).toFixed(2)},${yAt(points[last].value).toFixed(2)} L${xAt(last + 1).toFixed(2)},${yAt(projected).toFixed(2)}`}
+                  fill="none"
+                  stroke={accent}
+                  strokeOpacity="0.6"
+                  strokeWidth="2"
+                  strokeDasharray="5 5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </svg>
+          )}
+          {points.map((p, i) => (
+            <span
+              key={`${p.label}-${i}`}
+              title={`${p.hint ?? p.label}: ${p.value}${suffix}`}
+              className="group absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-ink-900"
+              style={{ left: `${xAt(i)}%`, top: `${yAt(p.value)}%`, background: accent }}
+            >
+              <span className="num pointer-events-none absolute bottom-3 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-ink-800 px-1.5 py-0.5 text-[11px] text-white shadow-lift group-hover:block">
+                {p.value}
+                {suffix}
+              </span>
+            </span>
+          ))}
+          {projected !== null && points.length > 0 && (
+            <span
+              title={`Projected next: ${projected}${suffix}`}
+              className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed bg-ink-900"
+              style={{ left: `${xAt(last + 1)}%`, top: `${yAt(projected)}%`, borderColor: accent }}
+            />
+          )}
+        </div>
+      </div>
+      <div className="relative ml-8 mr-2 mt-2 h-4">
+        {[...points.map((p) => p.label), ...(projected !== null && points.length ? ['Next'] : [])].map((label, i) =>
+          i % labelEvery === 0 || i === slots - 1 ? (
+            <span
+              key={`${label}-${i}`}
+              className="absolute max-w-[90px] -translate-x-1/2 truncate text-center text-[10.5px] text-white/45"
+              style={{ left: `${xAt(i)}%` }}
+            >
+              {label}
+            </span>
+          ) : null
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Scatter of students: x = share of the timer used, y = score. Quadrants are
+ * labelled so the chart reads without a legend.
+ */
+export function SpeedScoreScatter({
+  points,
+  height = 240,
+  splitX = 0.45,
+  splitY = 55
+}: {
+  points: { id: string; label: string; x: number; y: number; color: string }[];
+  height?: number;
+  splitX?: number;
+  splitY?: number;
+}) {
+  return (
+    <div className="w-full">
+      <div className="relative ml-6 rounded-xl border border-white/[0.07] bg-white/[0.015]" style={{ height }}>
+        <span className="absolute bottom-0 top-0 border-l border-dashed border-white/[0.1]" style={{ left: `${splitX * 100}%` }} />
+        <span className="absolute left-0 right-0 border-t border-dashed border-white/[0.1]" style={{ top: `${100 - splitY}%` }} />
+        <span className="absolute left-2 top-1.5 text-[10.5px] uppercase tracking-[0.12em] text-mint-300/60">Fluent</span>
+        <span className="absolute right-2 top-1.5 text-[10.5px] uppercase tracking-[0.12em] text-white/35">Careful</span>
+        <span className="absolute bottom-1.5 left-2 text-[10.5px] uppercase tracking-[0.12em] text-amber-300/70">Rushing</span>
+        <span className="absolute bottom-1.5 right-2 text-[10.5px] uppercase tracking-[0.12em] text-ember-300/70">Struggling</span>
+        {points.map((p) => (
+          <span
+            key={p.id}
+            title={`${p.label}: ${Math.round(p.y)}% score, ${Math.round(p.x * 100)}% of the timer used`}
+            aria-label={`${p.label}: ${Math.round(p.y)}% score, ${Math.round(p.x * 100)}% of the timer used`}
+            role="img"
+            className="group absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-ink-900 transition hover:scale-125"
+            style={{ left: `${Math.max(2, Math.min(98, p.x * 100))}%`, top: `${100 - Math.max(2, Math.min(98, p.y))}%`, background: p.color }}
+          >
+            <span className="pointer-events-none absolute bottom-4 left-1/2 hidden -translate-x-1/2 whitespace-nowrap rounded-md bg-ink-800 px-1.5 py-0.5 text-[11px] text-white shadow-lift group-hover:block">
+              {p.label}
+            </span>
+          </span>
+        ))}
+        <span className="absolute -left-6 top-1/2 -translate-y-1/2 -rotate-90 text-[10.5px] text-white/40">score</span>
+      </div>
+      <div className="ml-6 mt-1.5 flex justify-between text-[10.5px] text-white/40">
+        <span>answers fast</span>
+        <span>uses the full timer</span>
+      </div>
+    </div>
+  );
+}

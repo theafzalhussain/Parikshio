@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { Badge, Panel, SectionHead } from '@/components/ui/Panel';
-import { Button } from '@/components/ui/Button';
+import { Button, LinkButton } from '@/components/ui/Button';
 import { Input, Label, TextArea } from '@/components/ui/Field';
 import { Loading } from '@/components/ui/Pills';
 import { useToast } from '@/components/ui/Toast';
@@ -44,7 +44,8 @@ const KIND_META: Record<string, { label: string; icon: typeof FileText }> = {
   pdf: { label: 'PDF', icon: FileText },
   docx: { label: 'Word', icon: FileText },
   image: { label: 'Image · OCR', icon: ImageIcon },
-  text: { label: 'Text', icon: ClipboardPaste }
+  text: { label: 'Text', icon: ClipboardPaste },
+  ai: { label: 'AI generated', icon: Sparkles }
 };
 
 export default function PapersPage() {
@@ -169,7 +170,16 @@ export default function PapersPage() {
     <AdminShell
       title="Question papers"
       subtitle="Upload a paper → every question is extracted into your panel, ready to time and push"
-      action={<Badge tone="gold"><Sparkles className="h-3 w-3" /> AI-style extraction</Badge>}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="gold" className="max-sm:hidden">
+            <Sparkles className="h-3 w-3" /> AI-style extraction
+          </Badge>
+          <LinkButton href="/admin/generate" variant="gold" size="sm">
+            <Sparkles className="h-3.5 w-3.5" /> Generate with AI
+          </LinkButton>
+        </div>
+      }
     >
       <div className="space-y-5">
         <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr] [&>*]:min-w-0">
@@ -437,9 +447,15 @@ export default function PapersPage() {
 
                       <div className="mt-3 flex flex-wrap items-center gap-1.5">
                         <Badge tone="royal">{paper.questionCount} questions</Badge>
-                        <Badge tone={paper.stats.averageConfidence >= 0.85 ? 'mint' : 'amber'}>
-                          {Math.round(paper.stats.averageConfidence * 100)}% confident
-                        </Badge>
+                        {paper.kind === 'ai' ? (
+                          <Badge tone="gold">
+                            <Sparkles className="h-3 w-3" /> AI generated
+                          </Badge>
+                        ) : (
+                          <Badge tone={paper.stats.averageConfidence >= 0.85 ? 'mint' : 'amber'}>
+                            {Math.round(paper.stats.averageConfidence * 100)}% confident
+                          </Badge>
+                        )}
                         {paper.ocrUsed && <Badge tone="sky">OCR</Badge>}
                         {paper.examTitle && <Badge tone="gold">session live</Badge>}
                       </div>

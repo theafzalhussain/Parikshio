@@ -13,7 +13,9 @@
     "verify:grading-abuse": "tsx scripts/verify-grading-abuse.ts",
     "verify:live-grading": "tsx scripts/verify-live-grading.mts",
     "verify:auto-submit": "node scripts/verify-auto-submit.mjs",
-    "verify:offline-sync": "node scripts/verify-offline-sync.mjs"
+    "verify:offline-sync": "node scripts/verify-offline-sync.mjs",
+    "verify:paper-gen": "tsx scripts/verify-paper-gen.ts",
+    "verify:insights": "tsx scripts/verify-insights.ts"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

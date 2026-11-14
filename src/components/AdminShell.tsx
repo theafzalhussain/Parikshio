@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  BrainCircuit,
   ChevronsLeft,
   FileUp,
   Layers,
@@ -13,6 +14,7 @@ import {
   Menu,
   MessageSquareText,
   Radio,
+  Sparkles,
   X
 } from 'lucide-react';
 import { BrandLink, LivePill } from './Logo';
@@ -27,9 +29,11 @@ import { cx } from '@/lib/api';
 const nav = [
   { href: '/admin', label: 'Overview', icon: LayoutDashboard, exact: true },
   { href: '/admin/papers', label: 'Question papers', icon: FileUp },
+  { href: '/admin/generate', label: 'AI paper generator', icon: Sparkles },
   { href: '/admin/questions', label: 'Question bank', icon: Layers },
   { href: '/admin/exams', label: 'Live sessions', icon: Radio },
-  { href: '/admin/analytics', label: 'Analytics', icon: BarChart3 }
+  { href: '/admin/analytics', label: 'Analytics', icon: BarChart3 },
+  { href: '/admin/insights', label: 'Advanced analytics', icon: BrainCircuit }
 ];
 
 export function AdminShell({

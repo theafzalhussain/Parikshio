@@ -1,10 +1,10 @@
 import type { Exam, Paper, Question, Response } from '../shared/types';
 import { parseQuestionPaper } from './extract';
-import { gradeAnswer } from '../shared/grade';
+import { gradeAnswer, gradeForAward } from '../shared/grade';
 import { hashPassword } from './auth';
 import { isProd } from './config';
 import { DEMO_ACCOUNT_EMAILS } from './demoAccounts';
-import { store, uid } from './store';
+import { examCode, store, uid, type StoredUser } from './store';
 import { persist } from './mongo';
 
 const author = 'usr_admin';
@@ -161,6 +161,139 @@ function seedSamplePaper(): void {
   };
   store.papers.push(paper);
   persist('papers', paper as unknown as { id: string } & Record<string, unknown>);
+}
+
+interface HistorySession {
+  title: string;
+  subject: string;
+  daysAgo: number;
+  questionIds: string[];
+}
+
+/** Small deterministic PRNG, so the seeded history is the same on every boot. */
+function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+/**
+ * Ended sessions with patterns the advanced analytics page should find:
+ * Kabir's scores slide, Rohan improves, Vivaan misses every other session,
+ * Ishaan answers very fast and often wrongly, and Quantum Mechanics is a weak
+ * topic for most of the class.
+ */
+function seedHistory(students: StoredUser[], now: number, sessions: HistorySession[]): void {
+  const rand = prng(20_260_517);
+  // Trajectories lead into each student's level in the live seeded sessions
+  // (Kabir 0.55, Rohan 0.64 in `seedIfEmpty`), so the history reads as one story.
+  const base: Record<string, number> = {
+    'Aarav Mehta': 0.84,
+    'Zoya Khan': 0.78,
+    'Rohan Iyer': 0.28,
+    'Ananya Rao': 0.9,
+    'Kabir Singh': 0.95,
+    'Diya Nair': 0.7,
+    'Ishaan Verma': 0.36,
+    'Vivaan Gupta': 0.62
+  };
+  const drift: Record<string, number> = { 'Rohan Iyer': 0.08, 'Kabir Singh': -0.16 };
+  const topicShift: Record<string, number> = { 'Quantum Mechanics': -0.14, 'Logical Reasoning': -0.06 };
+  const responses: Response[] = [];
+
+  sessions.forEach((session, sessionIndex) => {
+    const createdAt = now - session.daysAgo * 24 * 3600 * 1000;
+    const exam: Exam = {
+      id: uid('exm_'),
+      code: examCode(),
+      title: session.title,
+      subject: session.subject,
+      adminId: author,
+      adminName: 'Dr. Meera Sharma',
+      status: 'ended',
+      questionIds: session.questionIds,
+      createdAt,
+      endedAt: createdAt + 50 * 60 * 1000,
+      current: null,
+      answersShown: [...session.questionIds]
+    };
+    store.exams.push(exam);
+    persist('exams', exam as unknown as { id: string } & Record<string, unknown>);
+    const sessionQuestions = session.questionIds
+      .map((id) => store.questions.find((x) => x.id === id))
+      .filter((x): x is Question => !!x);
+
+    students.forEach((student, sIdx) => {
+      if (student.name === 'Vivaan Gupta' && sessionIndex % 2 === 1) return;
+      const skill = Math.min(0.97, Math.max(0.08, (base[student.name] ?? 0.6) + (drift[student.name] ?? 0) * sessionIndex));
+      const speed = student.name === 'Ishaan Verma' ? 0.14 : student.name === 'Kabir Singh' ? 0.62 : 0.3 + rand() * 0.25;
+      const chanceOf = (question: Question) =>
+        Math.min(0.98, Math.max(0.03, skill + (topicShift[question.topic] ?? 0) + (question.difficulty === 'hard' ? -0.1 : question.difficulty === 'easy' ? 0.06 : 0)));
+      const answered = sessionQuestions.filter(() => rand() >= 0.05); // an occasional unanswered question
+
+      // A session of five or six questions decided by coin flips is mostly
+      // noise. Instead the student gets about their expected share of the
+      // marks, earned on the questions they are likeliest to get right.
+      const keyed = answered.filter((question) => question.type !== 'long');
+      const target = keyed.reduce((sum, question) => sum + question.points * chanceOf(question), 0);
+      const ranked = keyed
+        .map((question) => ({ question, order: chanceOf(question) + rand() * 0.3 }))
+        .sort((a, b) => b.order - a.order);
+      const correct = new Set<string>();
+      let earned = 0;
+      for (const { question } of ranked) {
+        if (earned + question.points / 2 > target) continue;
+        correct.add(question.id);
+        earned += question.points;
+      }
+
+      answered.forEach((question) => {
+        const qIdx = session.questionIds.indexOf(question.id);
+        const willBeCorrect = correct.has(question.id);
+        const latencyMs = Math.round(question.timerSeconds * 1000 * Math.min(0.95, speed * (0.6 + rand() * 0.8))) + sIdx * 120;
+        const answer =
+          question.type === 'mcq' || question.type === 'truefalse'
+            ? String(willBeCorrect ? question.correctOptionIndex ?? 0 : ((question.correctOptionIndex ?? 0) + 1) % question.options.length)
+            : question.type === 'long'
+              ? 'A worked answer that sets out the main steps of the method.'
+              : willBeCorrect
+                ? question.acceptedAnswers[0] ?? 'answered'
+                : 'not sure about this one';
+        let graded = gradeAnswer(question, answer);
+        let manual = false;
+        if (question.type === 'long') {
+          // Long answers in a past session were marked by the teacher.
+          const share = Math.min(1, Math.max(0, chanceOf(question) + (rand() - 0.5) * 0.2));
+          const awarded = Math.round(question.points * share * 2) / 2;
+          graded = { grade: gradeForAward(awarded), awarded };
+          manual = true;
+        }
+        responses.push({
+          id: uid('rsp_'),
+          examId: exam.id,
+          questionId: question.id,
+          studentId: student.id,
+          studentName: student.name,
+          answer,
+          submittedAt: createdAt + qIdx * 150_000 + latencyMs,
+          latencyMs,
+          grade: graded.grade,
+          awarded: graded.awarded,
+          manual,
+          gradedBy: manual ? 'manual' : 'key',
+          gradedAt: createdAt + 60 * 60 * 1000
+        });
+      });
+    });
+  });
+
+  store.responses.push(...responses);
+  responses.forEach((r) => persist('responses', r as unknown as { id: string } & Record<string, unknown>));
 }
 
 export function seedIfEmpty(): void {
@@ -527,6 +660,41 @@ export function seedIfEmpty(): void {
   };
 
   simulate(examAptitude, 5, 40_000);
+
+  // Five ended sessions over the past five weeks, so the advanced analytics
+  // page has history to read in a fresh demo.
+  const quantumIds = pick(
+    'A particle is confined',
+    'Which of the following operators',
+    'The Heisenberg uncertainty',
+    'The quantum number that determines',
+    'State the physical significance',
+    'Derive the time-independent'
+  );
+  const dsaIds = pick(
+    'What is the average-case time complexity',
+    'Which data structure is used by a breadth-first',
+    'A hash table with open addressing',
+    'In a max-heap, the largest element',
+    'Why does a linked list allow'
+  );
+  seedHistory(students, now, [
+    { title: 'Quantum Foundations — Unit Test 1', subject: 'Physics · Unit 4', daysAgo: 35, questionIds: quantumIds },
+    { title: 'Data Structures — Weekly Quiz 1', subject: 'CSE · Semester 5', daysAgo: 28, questionIds: dsaIds },
+    { title: 'Quantum Foundations — Unit Test 2', subject: 'Physics · Unit 4', daysAgo: 21, questionIds: quantumIds.slice(0, 5) },
+    {
+      title: 'Data Structures — Weekly Quiz 2',
+      subject: 'CSE · Semester 5',
+      daysAgo: 14,
+      questionIds: [...dsaIds, ...pick('In Big-O notation, binary search', 'Define normalisation')]
+    },
+    {
+      title: 'Aptitude Mock — Diagnostic',
+      subject: 'Placement Prep',
+      daysAgo: 9,
+      questionIds: pick('If a train covers 240 km', 'A sum doubles in 8 years', 'If all A are B', 'Complete the series', 'A shopkeeper marks up', 'A team of 6 workers')
+    }
+  ]);
 
   // Live exam: Q1 and Q2 are already delivered, so the control room opens with a
   // populated feed and the analytics have something real to read.

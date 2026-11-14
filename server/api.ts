@@ -40,6 +40,16 @@ import {
   type BulkScope
 } from './grading';
 import { GeminiError } from './gemini';
+import { generateQuestionPaper } from './paperGenerator';
+import { accuracyTrend, buildInsights } from './insights';
+import { INSIGHT_RANGES } from '../shared/insights';
+import {
+  GEN_DIFFICULTIES,
+  GEN_LIMITS,
+  defaultPaperTitle,
+  parseGenRequest,
+  type GenDifficulty
+} from '../shared/paperGen';
 import {
   ClassroomError,
   classroomStatus,
@@ -929,6 +939,8 @@ api.get('/admin/overview', authenticate, requireRole('admin'), asyncRoute(async 
     },
     grading: gradingStatus(),
     byType,
+    // Real per-session accuracy for the grading-health sparkline.
+    accuracyTrend: accuracyTrend(exams, byExam),
     exams: rows,
     recentActivity,
     fastest,
@@ -938,6 +950,34 @@ api.get('/admin/overview', authenticate, requireRole('admin'), asyncRoute(async 
     }
   });
 }));
+
+// ── Admin: advanced analytics ─────────────────────────────────
+/**
+ * Trends, learning gaps and predictive risk across the signed-in faculty
+ * member's own sessions. `days` = 30 | 90 | 365 | all (default 90);
+ * `subject` narrows it to one of their subjects.
+ */
+api.get('/admin/insights', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
+  const rawDays = String(req.query.days ?? '90');
+  const rangeDays =
+    rawDays === 'all' ? null : (INSIGHT_RANGES as readonly number[]).includes(Number(rawDays)) ? Number(rawDays) : 90;
+  const exams = myExams(req);
+  const requested = typeof req.query.subject === 'string' ? req.query.subject.slice(0, 200).trim() : '';
+  const subject = requested && exams.some((exam) => exam.subject.trim() === requested) ? requested : null;
+  const examIds = new Set(exams.map((exam) => exam.id));
+  const responses = store.responses.filter((r) => examIds.has(r.examId));
+  const used = new Set(responses.map((r) => r.questionId));
+  const questions = new Map(store.questions.filter((q) => used.has(q.id)).map((q) => [q.id, q]));
+  const studentIds = new Set(responses.map((r) => r.studentId));
+  const studentCodes = new Map(
+    store.users
+      .filter((u) => studentIds.has(u.id) && u.studentCode)
+      .map((u) => [u.id, u.studentCode as string])
+  );
+  res.json({
+    insights: buildInsights({ exams, questions, responses, studentCodes, now: Date.now(), rangeDays, subject })
+  });
+});
 
 // ── Admin: question bank ──────────────────────────────────────
 api.get('/questions', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
@@ -1542,6 +1582,172 @@ api.post('/papers/:id/exam', authenticate, requireRole('admin'), (req: AuthedReq
   paper.examId = exam.id;
   persist('papers', asPersistable(paper));
   res.status(201).json({ exam, created: true });
+});
+
+// ── Admin: AI question paper generator ───────────────────────
+/**
+ * Writing a paper costs several Gemini requests (one per format), so it is
+ * throttled per faculty account, separately from AI grading.
+ */
+const paperGenLimiter = createRateLimiter({
+  name: 'ai-paper-generate',
+  windowMs: 10 * 60_000,
+  max: 12,
+  keyFor: (req) => (req as AuthedRequest).user?.id ?? clientIp(req),
+  message: 'Too many papers generated in a short time — wait a few minutes and try again.'
+});
+
+const GENERATED_SAVE_LIMIT = 100;
+
+function geminiFailureStatus(err: unknown): number {
+  if (!(err instanceof GeminiError)) return 502;
+  return err.kind === 'config' || err.kind === 'quota' || err.kind === 'busy' ? 503 : 502;
+}
+
+/**
+ * Drafts a question paper with the AI. Nothing is stored: the teacher reviews
+ * the draft, removes what they do not want, and saves it with the route below.
+ */
+api.post(
+  '/papers/generate',
+  authenticate,
+  requireRole('admin'),
+  paperGenLimiter,
+  asyncRoute(async (req: AuthedRequest, res) => {
+    if (!config.gemini.enabled) {
+      return res.status(503).json({ error: 'The AI generator is not configured on this server (set GEMINI_API_KEY).' });
+    }
+    const parsed = parseGenRequest(req.body);
+    if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+    try {
+      const draft = await generateQuestionPaper(parsed.request, parsed.blueprint);
+      recordAudit({
+        action: 'papers.ai_generate',
+        actorId: req.user!.id,
+        actorName: req.user!.name,
+        detail: `${draft.questions.length} questions · ${parsed.request.topic.slice(0, 60)} · ${parsed.request.course.slice(0, 40)}`,
+        ip: clientIp(req)
+      });
+      return res.json({ draft });
+    } catch (err) {
+      return res.status(geminiFailureStatus(err)).json({ error: `Could not generate the paper: ${(err as Error).message}` });
+    }
+  })
+);
+
+/** Only the fields a question-bank question is made of, so nothing else rides along. */
+function questionInputFrom(row: unknown): QuestionInput {
+  const r = (row && typeof row === 'object' ? row : {}) as Record<string, unknown>;
+  return {
+    type: r.type as QuestionType,
+    prompt: typeof r.prompt === 'string' ? r.prompt : '',
+    topic: typeof r.topic === 'string' ? r.topic : '',
+    difficulty: r.difficulty as QuestionInput['difficulty'],
+    options: Array.isArray(r.options) ? r.options.map((o) => String(o ?? '')) : [],
+    correctOptionIndex:
+      r.correctOptionIndex === null || r.correctOptionIndex === undefined ? null : (r.correctOptionIndex as number),
+    acceptedAnswers: Array.isArray(r.acceptedAnswers) ? r.acceptedAnswers.map((a) => String(a ?? '')) : [],
+    points: r.points as number,
+    timerSeconds: r.timerSeconds as number,
+    explanation: typeof r.explanation === 'string' ? r.explanation : '',
+    ...(r.minAnswerWords !== undefined && r.minAnswerWords !== null && r.minAnswerWords !== ''
+      ? { minAnswerWords: r.minAnswerWords as number }
+      : {})
+  };
+}
+
+/** Plain-text copy of a generated paper, kept on the paper like an upload's extracted text. */
+function generatedPaperText(title: string, questions: Question[]): string {
+  const lines = [title, ''];
+  questions.forEach((q, i) => {
+    lines.push(`${i + 1}. ${q.prompt} [${q.points} mark${q.points === 1 ? '' : 's'}]`);
+    q.options.forEach((option, j) => lines.push(`   (${String.fromCharCode(97 + j)}) ${option}`));
+  });
+  return lines.join('\n');
+}
+
+/**
+ * Saves a reviewed draft as a paper. Every question goes through the same
+ * validator as the question bank form, so a draft edited in the browser can
+ * never store a question the form would refuse. The paper then opens in the
+ * paper workbench like an uploaded one (timers, push, edit, publish session).
+ */
+api.post('/papers/generate/save', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rows = Array.isArray(body.questions) ? body.questions : null;
+  if (!rows || rows.length === 0) return res.status(400).json({ error: 'Keep at least one question to save the paper.' });
+  if (rows.length > GENERATED_SAVE_LIMIT) {
+    return res.status(400).json({ error: `A paper can hold at most ${GENERATED_SAVE_LIMIT} questions.` });
+  }
+  const text = (value: unknown, max: number) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const topic = text(body.topic, GEN_LIMITS.topicChars) || 'AI generated';
+  const course = text(body.course, GEN_LIMITS.courseChars);
+  const difficulty = GEN_DIFFICULTIES.includes(body.difficulty as GenDifficulty) ? (body.difficulty as GenDifficulty) : 'mixed';
+  const title = text(body.title, GEN_LIMITS.titleChars) || defaultPaperTitle(topic, course);
+  const model = text(body.model, 120);
+
+  const fields: ReturnType<typeof questionFieldsFrom>[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const input = questionInputFrom(rows[i]);
+    const error = validateQuestion(input);
+    if (error) return res.status(400).json({ error: `Question ${i + 1}: ${error}` });
+    fields.push(questionFieldsFrom(input));
+  }
+
+  const now = Date.now();
+  const paperId = uid('pap_');
+  const questions: Question[] = fields.map((f, i) => ({
+    id: uid('q_'),
+    ...f,
+    createdBy: req.user!.id,
+    createdAt: now,
+    sourcePaperId: paperId,
+    sourcePaperName: title,
+    sourceIndex: i + 1
+  }));
+  const totalMarks = questions.reduce((sum, q) => sum + q.points, 0);
+  const minutes = Math.round(questions.reduce((sum, q) => sum + q.timerSeconds, 0) / 60);
+  const fullText = generatedPaperText(title, questions);
+
+  const paper: Paper = {
+    id: paperId,
+    name: title,
+    fileName: `AI generated · ${topic}${course ? ` · ${course}` : ''}`.slice(0, 200),
+    kind: 'ai',
+    sizeBytes: Buffer.byteLength(fullText, 'utf8'),
+    uploadedBy: req.user!.id,
+    uploadedByName: req.user!.name,
+    uploadedAt: now,
+    meta: { title, timeLimit: minutes > 0 ? `${minutes} min` : null, maxMarks: String(totalMarks) },
+    stats: {
+      detected: questions.length,
+      withOptions: questions.filter((q) => q.options.length > 0).length,
+      withAnswers: questions.filter((q) => answerKeyStatus(q, aiGradingEnabled()) === 'ready').length,
+      averageConfidence: 1,
+      totalMarks,
+      marksFromPaper: questions.length
+    },
+    warnings: [],
+    previewText: fullText.slice(0, 4000),
+    textLength: fullText.length,
+    ocrUsed: false,
+    questionIds: questions.map((q) => q.id),
+    generator: { topic, course, difficulty, model }
+  };
+
+  store.questions.push(...questions);
+  questions.forEach((question) => persist('questions', asPersistable(question)));
+  store.papers.push(paper);
+  persist('papers', asPersistable(paper));
+  emitUser(req.user!.id, 'paper:imported', { paperId: paper.id, name: paper.name, questions: questions.length });
+  recordAudit({
+    action: 'papers.ai_save',
+    actorId: req.user!.id,
+    actorName: req.user!.name,
+    detail: `${paper.id} · ${questions.length} questions`,
+    ip: clientIp(req)
+  });
+  return res.status(201).json({ paper, questions });
 });
 
 // ── Admin: exams ──────────────────────────────────────────────

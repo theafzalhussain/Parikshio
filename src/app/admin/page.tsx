@@ -6,6 +6,7 @@ import {
   Activity,
   ArrowUpRight,
   BarChart3,
+  BrainCircuit,
   Database,
   FileUp,
   Layers,
@@ -38,6 +39,8 @@ interface OverviewResponse {
     aiGraded?: number;
   };
   byType: { type: QuestionType; count: number }[];
+  /** Accuracy of each recent session with graded answers, oldest first. */
+  accuracyTrend?: { examId: string; title: string; at: number; accuracy: number }[];
   exams: AdminExamRow[];
   recentActivity: {
     id: string;
@@ -213,12 +216,23 @@ export default function AdminOverview() {
                         <p className="text-[11px] uppercase tracking-[0.12em] text-white/45">manual review queue</p>
                         <p className="num text-[14.5px] text-amber-300">{data.stats.pendingReviews}</p>
                       </div>
-                      <Sparkline
-                        points={[62, 68, 65, 72, 78, 74, 81, 86, 82, data.stats.accuracy]}
-                        height={30}
-                        stroke={chartColors.mint}
-                        fill={chartColors.mintSoft}
-                      />
+                      {(data.accuracyTrend?.length ?? 0) >= 2 ? (
+                        <div
+                          title={`Accuracy per session, oldest first: ${data.accuracyTrend!.map((p) => `${p.accuracy}%`).join(', ')}`}
+                        >
+                          <Sparkline
+                            points={data.accuracyTrend!.map((p) => p.accuracy)}
+                            height={30}
+                            stroke={chartColors.mint}
+                            fill={chartColors.mintSoft}
+                          />
+                          <p className="mt-1 text-[10.5px] text-white/40">
+                            accuracy · last {data.accuracyTrend!.length} sessions
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] leading-snug text-white/40">Trend appears after two graded sessions.</p>
+                      )}
                     </div>
                   </div>
                 </Panel>
@@ -306,6 +320,18 @@ export default function AdminOverview() {
                 >
                   <span className="flex items-center gap-2">
                     <BarChart3 className="h-3.5 w-3.5" /> Open analytics
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </Link>
+                <Link
+                  href="/admin/insights"
+                  className={cx(
+                    'mt-2 flex items-center justify-between rounded-xl border border-gold-300/25 bg-gold-400/[0.06] px-3 py-2.5 text-[13px] text-gold-100 transition',
+                    'hover:border-gold-300/50 hover:bg-gold-400/[0.12]'
+                  )}
+                >
+                  <span className="flex items-center gap-2">
+                    <BrainCircuit className="h-3.5 w-3.5" /> Trends, gaps &amp; at-risk students
                   </span>
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </Link>

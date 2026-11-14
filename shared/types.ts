@@ -142,8 +142,8 @@ export type QuestionInput = Omit<
   'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'translations' | 'revealKit'
 >;
 
-/** An uploaded question paper (PDF / DOCX / image / pasted text). */
-export type PaperKind = 'pdf' | 'docx' | 'image' | 'text';
+/** An uploaded question paper (PDF / DOCX / image / pasted text), or one written by the AI generator. */
+export type PaperKind = 'pdf' | 'docx' | 'image' | 'text' | 'ai';
 
 export interface Paper {
   id: string;
@@ -172,6 +172,8 @@ export interface Paper {
   ocrUsed: boolean;
   questionIds: string[];
   examId?: string;
+  /** Present on papers written by the AI question paper generator (`kind: 'ai'`). */
+  generator?: { topic: string; course: string; difficulty: Difficulty | 'mixed'; model: string };
 }
 
 /** Question as seen by a student — correct answers stripped. */

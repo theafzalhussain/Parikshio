@@ -137,14 +137,13 @@ export function modelWaitMs(): number {
 }
 
 /** Human-readable reason for `modelWaitMs() === Infinity`. */
-export function quotaMessage(): string {
+export function quotaMessage(
+  advice = 'Score these answers by hand, retry later, or enable billing on the Gemini API key for higher limits.'
+): string {
   const now = Date.now();
   const soonest = Math.min(...config.gemini.models.map((m) => cooldownUntil.get(m) ?? now));
   const hours = Math.max(1, Math.round((soonest - now) / 3_600_000));
-  return (
-    `Gemini quota is used up for every configured model (resets in ~${hours}h). ` +
-    'Score these answers by hand, retry later, or enable billing on the Gemini API key for higher limits.'
-  );
+  return `Gemini quota is used up for every configured model (resets in ~${hours}h). ${advice}`;
 }
 
 /** Models currently skipped because they recently failed or ran out of quota. */
@@ -619,4 +618,125 @@ export async function generateModelAnswer(input: ModelAnswerInput): Promise<Mode
     }
   }
   throw lastError ?? new GeminiError('Every Gemini model is busy right now', 'busy');
+}
+
+// ── structured generation (question paper generator) ─────────
+/*
+ * One JSON-schema request walked along the same model chain, with the same
+ * cooldowns, as grading. Callers validate the returned data themselves.
+ */
+
+export interface JsonTask {
+  /** Short name for debug logs. */
+  label: string;
+  system: string;
+  prompt: string;
+  schema: Record<string, unknown>;
+  temperature?: number;
+  timeoutMs?: number;
+}
+
+export interface JsonOutcome {
+  data: unknown;
+  model: string;
+  latencyMs: number;
+}
+
+async function callJson(model: string, task: JsonTask, withThinking = true): Promise<JsonOutcome> {
+  const started = Date.now();
+  const timeoutMs = Math.min(MAX_TIMEOUT_MS, task.timeoutMs ?? config.gemini.timeoutMs);
+  let res: globalThis.Response;
+  try {
+    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.gemini.apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: task.system }] },
+        contents: [{ role: 'user', parts: [{ text: task.prompt }] }],
+        generationConfig: {
+          temperature: task.temperature ?? 0.4,
+          responseMimeType: 'application/json',
+          responseJsonSchema: task.schema,
+          ...(withThinking && config.gemini.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.gemini.thinkingLevel } } : {})
+        }
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (err) {
+    coolDown(model, 30_000);
+    const timedOut = (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError';
+    if (config.gemini.debug) {
+      console.log(`[gemini] ${model} · ${task.label} · ${timedOut ? 'TIMEOUT' : 'NETWORK ERROR'} · ${Date.now() - started}ms`);
+    }
+    throw new GeminiError(
+      timedOut ? `${model} did not answer within ${Math.round(timeoutMs / 1000)}s` : `Could not reach Gemini (${(err as Error).message})`,
+      'unavailable',
+      model
+    );
+  }
+
+  const payload = (await res.json().catch(() => null)) as GeminiReply | null;
+  if (config.gemini.debug) console.log(`[gemini] ${model} · ${task.label} · HTTP ${res.status} · ${Date.now() - started}ms`);
+  if (!res.ok) {
+    const message = (payload?.error?.message ?? `HTTP ${res.status}`).split(' For more information')[0].slice(0, 240);
+    if (res.status === 400 && withThinking && /thinking/i.test(message)) return callJson(model, task, false);
+    if (
+      res.status === 401 ||
+      (res.status === 403 && /api key|api_key|credential/i.test(message)) ||
+      (res.status === 400 && /api key not valid|api_key_invalid/i.test(message))
+    ) {
+      throw new GeminiError(`Gemini rejected the API key: ${message}`, 'config', model);
+    }
+    if (res.status === 429) coolDown(model, rateLimitCooldownMs(payload?.error));
+    else if (res.status === 404) coolDown(model, 6 * 60 * 60_000);
+    else if (res.status === 403) coolDown(model, 10 * 60_000);
+    else if (res.status >= 500) coolDown(model, 30_000);
+    throw new GeminiError(`${model}: ${message}`, res.status === 429 || res.status >= 500 ? 'busy' : 'unavailable', model);
+  }
+
+  const candidate = payload?.candidates?.[0];
+  if (!candidate) {
+    const reason = payload?.promptFeedback?.blockReason ?? 'no candidates';
+    throw new GeminiError(`${model} returned nothing (${reason})`, 'invalid-output', model);
+  }
+  const text = (candidate.content?.parts ?? [])
+    .filter((part) => !part.thought)
+    .map((part) => part.text ?? '')
+    .join('')
+    .trim();
+  if (!text) {
+    throw new GeminiError(`${model} returned an empty reply (${candidate.finishReason ?? 'unknown'})`, 'invalid-output', model);
+  }
+  try {
+    return { data: extractJson(text), model, latencyMs: Date.now() - started };
+  } catch {
+    const cut = candidate.finishReason === 'MAX_TOKENS' ? ' (reply was cut off at the length limit)' : '';
+    throw new GeminiError(`${model} returned malformed JSON${cut}`, 'invalid-output', model);
+  }
+}
+
+/**
+ * Runs one structured request, trying each available model in turn until one
+ * returns parseable JSON. Throws `GeminiError` (kind `config`, `quota`, `busy`,
+ * `unavailable` or `invalid-output`) when none does.
+ */
+export async function generateJson(task: JsonTask, quotaAdvice = 'Try again later, or enable billing on the Gemini API key for higher limits.'): Promise<JsonOutcome> {
+  if (!config.gemini.enabled) throw new GeminiError('AI is not configured — set GEMINI_API_KEY', 'config');
+  let lastError: GeminiError | null = null;
+  let allBusy = true;
+  for (const model of availableModels()) {
+    try {
+      return await callJson(model, task);
+    } catch (err) {
+      const error =
+        err instanceof GeminiError ? err : new GeminiError((err as Error)?.message ?? 'Unknown error', 'unavailable', model);
+      if (error.kind === 'config') throw error;
+      if (error.kind !== 'busy') allBusy = false;
+      lastError = error;
+    }
+  }
+  if (modelWaitMs() === Infinity) throw new GeminiError(quotaMessage(quotaAdvice), 'quota', lastError?.model);
+  if (!lastError) throw new GeminiError('Every Gemini model is busy right now — try again in a minute', 'busy');
+  if (allBusy) throw new GeminiError(lastError.message, 'busy', lastError.model);
+  throw lastError;
 }
