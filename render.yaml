@@ -26,6 +26,9 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      # Gemini may misclassify some IPv6 egress addresses as unsupported locations.
+      - key: NODE_OPTIONS
+        value: "--dns-result-order=ipv4first --no-network-family-autoselection"
       - key: DEEPL_API_KEY
         sync: false
       # Optional: 1 = serve only the API (quicker cold starts behind the Vercel UI).
