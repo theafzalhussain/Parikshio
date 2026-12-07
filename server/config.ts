@@ -5,6 +5,12 @@ const DEV_FALLBACK_SECRET = 'axiom-live-dev-secret-change-me';
 const nodeEnv = process.env.NODE_ENV ?? 'development';
 const isProduction = nodeEnv === 'production';
 const port = Number(process.env.PORT ?? 3000);
+const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash'
+];
+const LOCATION_RESTRICTED_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 const rawSecret = (process.env.JWT_SECRET ?? '').trim();
 
@@ -246,12 +252,7 @@ export const config = {
      * Tried in order. When a model is overloaded (503/429), times out or has been
      * retired (404), the grader cools it down and moves to the next one.
      */
-    models: listFromEnv(process.env.GEMINI_MODELS, [
-      'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-3.8-flash',
-      'gemini-3.1-flash-lite'
-    ]),
+    models: geminiModelsFromEnv(),
     /** Reasoning depth. `low` keeps grading at a few seconds; blank disables the setting. */
     thinkingLevel: (process.env.GEMINI_THINKING_LEVEL ?? 'low').trim(),
     timeoutMs: positiveInt(process.env.GEMINI_TIMEOUT_MS, 30_000),
@@ -298,6 +299,17 @@ function listFromEnv(raw: string | undefined, fallback: string[]): string[] {
     .map((value) => value.trim())
     .filter(Boolean);
   return values.length ? values : fallback;
+}
+
+function geminiModelsFromEnv(): string[] {
+  const configured = listFromEnv(process.env.GEMINI_MODELS, DEFAULT_GEMINI_MODELS);
+  const models = configured.filter((model) => model !== LOCATION_RESTRICTED_GEMINI_MODEL);
+  if (models.length !== configured.length) {
+    console.warn(
+      `[config] Skipping ${LOCATION_RESTRICTED_GEMINI_MODEL} from GEMINI_MODELS after unsupported-location errors.`
+    );
+  }
+  return models.length ? models : [...DEFAULT_GEMINI_MODELS];
 }
 
 function positiveInt(raw: string | undefined, fallback: number): number {
