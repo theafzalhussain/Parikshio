@@ -576,7 +576,7 @@ export type QueueResult =
  */
 export function requestAiEvaluation(response: Response, options: { silent?: boolean } = {}): QueueResult {
   if (!aiGradingEnabled()) {
-    return { ok: false, status: 503, error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' };
+    return { ok: false, status: 503, error: `AI grading is not configured on this server (${config.gemini.configHint}).` };
   }
   const question = db.questionById(response.questionId);
   if (!question) return { ok: false, status: 404, error: 'The question for this response no longer exists' };

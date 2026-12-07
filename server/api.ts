@@ -1061,7 +1061,7 @@ function validateQuestion(input: Partial<QuestionInput>, options: { allowMissing
     if (input.type === 'fill' && accepted.length === 0 && !allowMissingKey)
       return 'Add at least one accepted answer for auto-grading';
     if (input.type === 'short' && accepted.length === 0 && !aiGradingEnabled() && !allowMissingKey)
-      return 'Add at least one accepted answer (or enable AI grading with GEMINI_API_KEY)';
+      return 'Add at least one accepted answer (or configure AI grading)';
     if (accepted.length > MAX_ACCEPTED) return `At most ${MAX_ACCEPTED} accepted answers`;
     if (accepted.some((a) => String(a).length > MAX_ANSWER_CHARS))
       return `Each accepted answer must be under ${MAX_ANSWER_CHARS} characters`;
@@ -1615,7 +1615,7 @@ api.post(
   paperGenLimiter,
   asyncRoute(async (req: AuthedRequest, res) => {
     if (!config.gemini.enabled) {
-      return res.status(503).json({ error: 'The AI generator is not configured on this server (set GEMINI_API_KEY).' });
+      return res.status(503).json({ error: `The AI generator is not configured on this server (${config.gemini.configHint}).` });
     }
     const parsed = parseGenRequest(req.body);
     if ('error' in parsed) return res.status(400).json({ error: parsed.error });
@@ -2185,7 +2185,7 @@ api.post(
   aiActionLimiter,
   asyncRoute(async (req: AuthedRequest, res) => {
     if (!aiGradingEnabled()) {
-      return res.status(503).json({ error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' });
+      return res.status(503).json({ error: `AI grading is not configured on this server (${config.gemini.configHint}).` });
     }
     const answer = String(req.body?.answer ?? '');
     if (!answer.trim()) return res.status(400).json({ error: 'Provide a student answer to evaluate' });
@@ -2262,7 +2262,7 @@ api.post('/exams/:id/ai-grade', authenticate, requireRole('admin'), aiBulkLimite
   const exam = myExam(req);
   if (!exam) return res.status(404).json({ error: 'Exam not found' });
   if (!aiGradingEnabled()) {
-    return res.status(503).json({ error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' });
+    return res.status(503).json({ error: `AI grading is not configured on this server (${config.gemini.configHint}).` });
   }
   const scope: BulkScope = req.body?.scope === 'all' ? 'all' : 'pending';
   const result = queueExamAiEvaluations(exam, scope);

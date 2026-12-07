@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
+import { GoogleAuth } from 'google-auth-library';
 import type { QuestionType } from '../shared/types';
 import { config } from './config';
 
 /**
  * Gemini client for AI evaluation of subjective answers.
  *
- * Talks to the Gemini REST API directly (no SDK dependency) with structured
- * JSON output, so every reply is machine-checkable.
+ * Uses Gemini REST endpoints with structured JSON output, authenticated by an
+ * API key for the Developer API or Google ADC for Vertex AI.
  *
  * Built for a whole class answering at once:
  *   • Batch grading — answers to the same question are scored together in one
@@ -20,7 +21,7 @@ import { config } from './config';
  *     question's worth, so the output can never inflate a leaderboard.
  */
 
-const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const DEVELOPER_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_ANSWER_CHARS = 8_000;
 const MAX_FEEDBACK_CHARS = 1_200;
 const MAX_LIST_ITEMS = 5;
@@ -29,6 +30,61 @@ const MAX_LIST_ITEM_CHARS = 300;
 const EXHAUSTED_AFTER_MS = 5 * 60_000;
 const BATCH_TIMEOUT_STEP_MS = 3_000;
 const MAX_TIMEOUT_MS = 120_000;
+const vertexAuth = new GoogleAuth({ scopes: 'https://www.googleapis.com/auth/cloud-platform' });
+
+export function generateContentUrlForProvider(
+  provider: 'developer' | 'vertex',
+  projectId: string,
+  location: string,
+  model: string
+): string {
+  if (provider === 'developer') {
+    return `${DEVELOPER_API_BASE}/${encodeURIComponent(model)}:generateContent`;
+  }
+  const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
+  return `https://${host}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(location)}/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
+}
+
+function generateContentUrl(model: string): string {
+  const { provider, projectId, location } = config.gemini;
+  return generateContentUrlForProvider(provider, projectId, location, model);
+}
+
+export function requestBodyForProvider(provider: 'developer' | 'vertex', body: object): object {
+  if (provider !== 'vertex') return body;
+  const bodyRecord = body as Record<string, unknown>;
+  const generationConfig = bodyRecord.generationConfig;
+  if (!generationConfig || typeof generationConfig !== 'object' || Array.isArray(generationConfig)) return body;
+  const generationRecord = generationConfig as Record<string, unknown>;
+  if (!('responseJsonSchema' in generationRecord)) return body;
+  const { responseJsonSchema, ...rest } = generationRecord;
+  return { ...bodyRecord, generationConfig: { ...rest, responseSchema: responseJsonSchema } };
+}
+
+async function generateContent(model: string, body: object, timeoutMs: number): Promise<Response> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.gemini.provider === 'vertex') {
+    try {
+      const token = await vertexAuth.getAccessToken();
+      if (!token) throw new Error('No access token was returned.');
+      headers.Authorization = `Bearer ${token}`;
+    } catch {
+      throw new GeminiError(
+        'Vertex AI authentication failed. Configure Google ADC credentials and grant the service account roles/aiplatform.user.',
+        'config',
+        model
+      );
+    }
+  } else {
+    headers['x-goog-api-key'] = config.gemini.apiKey;
+  }
+  return fetch(generateContentUrl(model), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(requestBodyForProvider(config.gemini.provider, body)),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+}
 
 /** What the examiner set — shared by every answer in a batch. */
 export interface EvaluationContext {
@@ -110,6 +166,20 @@ export class GeminiError extends Error {
   }
 }
 
+function authErrorForResponse(model: string, status: number, message: string): GeminiError | null {
+  const rejected =
+    status === 401 ||
+    (status === 403 &&
+      (config.gemini.provider === 'vertex' || /api key|api_key|credential|permission/i.test(message))) ||
+    (status === 400 && /api key not valid|api_key_invalid/i.test(message));
+  if (!rejected) return null;
+  const label =
+    config.gemini.provider === 'vertex'
+      ? 'Vertex AI rejected the request; check credentials, IAM permissions, model access, and location'
+      : 'Gemini rejected the API key';
+  return new GeminiError(`${label}: ${message}`, 'config', model);
+}
+
 // ── model health ───────────────────────────────────────────────
 const cooldownUntil = new Map<string, number>();
 
@@ -138,12 +208,17 @@ export function modelWaitMs(): number {
 
 /** Human-readable reason for `modelWaitMs() === Infinity`. */
 export function quotaMessage(
-  advice = 'Score these answers by hand, retry later, or enable billing on the Gemini API key for higher limits.'
+  advice?: string
 ): string {
   const now = Date.now();
   const soonest = Math.min(...config.gemini.models.map((m) => cooldownUntil.get(m) ?? now));
   const hours = Math.max(1, Math.round((soonest - now) / 3_600_000));
-  return `Gemini quota is used up for every configured model (resets in ~${hours}h). ${advice}`;
+  const guidance =
+    advice ??
+    (config.gemini.provider === 'vertex'
+      ? 'Check Vertex AI quotas and project billing, then retry.'
+      : 'Score these answers by hand, retry later, or enable billing on the Gemini API key for higher limits.');
+  return `Gemini quota is used up for every configured model (resets in ~${hours}h). ${guidance}`;
 }
 
 /** Models currently skipped because they recently failed or ran out of quota. */
@@ -350,17 +425,9 @@ async function callModel(
 
   let res: globalThis.Response;
   try {
-    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Header, not `?key=` — keeps the key out of any URL that gets logged.
-        'x-goog-api-key': config.gemini.apiKey
-      },
-      body: JSON.stringify(buildBody(buildPrompt(ctx, labelled), withThinking)),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    res = await generateContent(model, buildBody(buildPrompt(ctx, labelled), withThinking), timeoutMs);
   } catch (err) {
+    if (err instanceof GeminiError && err.kind === 'config') throw err;
     coolDown(model, 30_000);
     const timedOut = (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError';
     if (config.gemini.debug) {
@@ -384,13 +451,8 @@ async function callModel(
       // This model does not accept a thinking level — retry plainly once.
       return callModel(model, ctx, answers, false);
     }
-    if (
-      res.status === 401 ||
-      (res.status === 403 && /api key|api_key|credential/i.test(message)) ||
-      (res.status === 400 && /api key not valid|api_key_invalid/i.test(message))
-    ) {
-      throw new GeminiError(`Gemini rejected the API key: ${message}`, 'config', model);
-    }
+    const authError = authErrorForResponse(model, res.status, message);
+    if (authError) throw authError;
     if (res.status === 429) coolDown(model, rateLimitCooldownMs(payload?.error));
     else if (res.status === 404) coolDown(model, 6 * 60 * 60_000); // retired / not offered to this key
     else if (res.status === 403) coolDown(model, 10 * 60_000);
@@ -447,7 +509,7 @@ async function callModel(
  */
 export async function evaluateBatch(context: EvaluationContext, answers: BatchAnswer[]): Promise<BatchOutcome> {
   if (!config.gemini.enabled) {
-    throw new GeminiError('AI grading is not configured — set GEMINI_API_KEY', 'config');
+    throw new GeminiError(`AI grading is not configured — ${config.gemini.configHint}`, 'config');
   }
   if (!answers.length) return { model: '', latencyMs: 0, results: new Map() };
   const maxPoints = Number.isFinite(context.maxPoints) && context.maxPoints > 0 ? context.maxPoints : 1;
@@ -547,22 +609,18 @@ async function callModelAnswer(model: string, input: ModelAnswerInput, withThink
   const started = Date.now();
   let res: globalThis.Response;
   try {
-    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.gemini.apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: MODEL_ANSWER_INSTRUCTION }] },
-        contents: [{ role: 'user', parts: [{ text: modelAnswerPrompt(input) }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseJsonSchema: MODEL_ANSWER_SCHEMA,
-          ...(withThinking && config.gemini.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.gemini.thinkingLevel } } : {})
-        }
-      }),
-      signal: AbortSignal.timeout(config.gemini.timeoutMs)
-    });
+    res = await generateContent(model, {
+      systemInstruction: { parts: [{ text: MODEL_ANSWER_INSTRUCTION }] },
+      contents: [{ role: 'user', parts: [{ text: modelAnswerPrompt(input) }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseJsonSchema: MODEL_ANSWER_SCHEMA,
+        ...(withThinking && config.gemini.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.gemini.thinkingLevel } } : {})
+      }
+    }, config.gemini.timeoutMs);
   } catch (err) {
+    if (err instanceof GeminiError && err.kind === 'config') throw err;
     coolDown(model, 30_000);
     const timedOut = (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError';
     throw new GeminiError(timedOut ? `${model} did not answer in time` : `Could not reach Gemini (${(err as Error).message})`, 'unavailable', model);
@@ -573,9 +631,8 @@ async function callModelAnswer(model: string, input: ModelAnswerInput, withThink
   if (!res.ok) {
     const message = (payload?.error?.message ?? `HTTP ${res.status}`).split(' For more information')[0].slice(0, 240);
     if (res.status === 400 && withThinking && /thinking/i.test(message)) return callModelAnswer(model, input, false);
-    if (res.status === 401 || (res.status === 403 && /api key|api_key|credential/i.test(message))) {
-      throw new GeminiError(`Gemini rejected the API key: ${message}`, 'config', model);
-    }
+    const authError = authErrorForResponse(model, res.status, message);
+    if (authError) throw authError;
     if (res.status === 429) coolDown(model, rateLimitCooldownMs(payload?.error));
     else if (res.status === 404) coolDown(model, 6 * 60 * 60_000);
     else if (res.status >= 500) coolDown(model, 30_000);
@@ -606,7 +663,7 @@ async function callModelAnswer(model: string, input: ModelAnswerInput, withThink
 
 /** One model answer (English + Hindi), walking the model chain like grading does. */
 export async function generateModelAnswer(input: ModelAnswerInput): Promise<ModelAnswer> {
-  if (!config.gemini.enabled) throw new GeminiError('AI is not configured — set GEMINI_API_KEY', 'config');
+  if (!config.gemini.enabled) throw new GeminiError(`AI is not configured — ${config.gemini.configHint}`, 'config');
   let lastError: GeminiError | null = null;
   for (const model of availableModels()) {
     try {
@@ -647,22 +704,18 @@ async function callJson(model: string, task: JsonTask, withThinking = true): Pro
   const timeoutMs = Math.min(MAX_TIMEOUT_MS, task.timeoutMs ?? config.gemini.timeoutMs);
   let res: globalThis.Response;
   try {
-    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.gemini.apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: task.system }] },
-        contents: [{ role: 'user', parts: [{ text: task.prompt }] }],
-        generationConfig: {
-          temperature: task.temperature ?? 0.4,
-          responseMimeType: 'application/json',
-          responseJsonSchema: task.schema,
-          ...(withThinking && config.gemini.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.gemini.thinkingLevel } } : {})
-        }
-      }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    res = await generateContent(model, {
+      systemInstruction: { parts: [{ text: task.system }] },
+      contents: [{ role: 'user', parts: [{ text: task.prompt }] }],
+      generationConfig: {
+        temperature: task.temperature ?? 0.4,
+        responseMimeType: 'application/json',
+        responseJsonSchema: task.schema,
+        ...(withThinking && config.gemini.thinkingLevel ? { thinkingConfig: { thinkingLevel: config.gemini.thinkingLevel } } : {})
+      }
+    }, timeoutMs);
   } catch (err) {
+    if (err instanceof GeminiError && err.kind === 'config') throw err;
     coolDown(model, 30_000);
     const timedOut = (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError';
     if (config.gemini.debug) {
@@ -680,13 +733,8 @@ async function callJson(model: string, task: JsonTask, withThinking = true): Pro
   if (!res.ok) {
     const message = (payload?.error?.message ?? `HTTP ${res.status}`).split(' For more information')[0].slice(0, 240);
     if (res.status === 400 && withThinking && /thinking/i.test(message)) return callJson(model, task, false);
-    if (
-      res.status === 401 ||
-      (res.status === 403 && /api key|api_key|credential/i.test(message)) ||
-      (res.status === 400 && /api key not valid|api_key_invalid/i.test(message))
-    ) {
-      throw new GeminiError(`Gemini rejected the API key: ${message}`, 'config', model);
-    }
+    const authError = authErrorForResponse(model, res.status, message);
+    if (authError) throw authError;
     if (res.status === 429) coolDown(model, rateLimitCooldownMs(payload?.error));
     else if (res.status === 404) coolDown(model, 6 * 60 * 60_000);
     else if (res.status === 403) coolDown(model, 10 * 60_000);
@@ -720,8 +768,8 @@ async function callJson(model: string, task: JsonTask, withThinking = true): Pro
  * returns parseable JSON. Throws `GeminiError` (kind `config`, `quota`, `busy`,
  * `unavailable` or `invalid-output`) when none does.
  */
-export async function generateJson(task: JsonTask, quotaAdvice = 'Try again later, or enable billing on the Gemini API key for higher limits.'): Promise<JsonOutcome> {
-  if (!config.gemini.enabled) throw new GeminiError('AI is not configured — set GEMINI_API_KEY', 'config');
+export async function generateJson(task: JsonTask, quotaAdvice?: string): Promise<JsonOutcome> {
+  if (!config.gemini.enabled) throw new GeminiError(`AI is not configured — ${config.gemini.configHint}`, 'config');
   let lastError: GeminiError | null = null;
   let allBusy = true;
   for (const model of availableModels()) {

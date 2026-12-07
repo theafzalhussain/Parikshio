@@ -24,6 +24,17 @@ services:
         sync: false
       - key: GOOGLE_CLASSROOM_CLIENT_SECRET
         sync: false
+      - key: GEMINI_PROVIDER
+        value: vertex
+      - key: GOOGLE_CLOUD_PROJECT
+        sync: false
+      - key: GOOGLE_CLOUD_LOCATION
+        value: global
+      # Upload this file in Render > Environment > Secret Files.
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/parikshio-vertex-sa.json
+      - key: GEMINI_MODELS
+        value: "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.6-flash"
       - key: GEMINI_API_KEY
         sync: false
       # Gemini may misclassify some IPv6 egress addresses as unsupported locations.

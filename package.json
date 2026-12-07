@@ -16,6 +16,7 @@
     "verify:offline-sync": "node scripts/verify-offline-sync.mjs",
     "verify:paper-gen": "tsx scripts/verify-paper-gen.ts",
     "verify:paper-extract": "tsx scripts/verify-paper-extract.ts",
+    "verify:vertex-ai": "tsx scripts/verify-vertex-ai.ts",
     "verify:insights": "tsx scripts/verify-insights.ts"
   },
   "dependencies": {
@@ -27,6 +28,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "firebase": "13.1.0",
+    "google-auth-library": "^10.9.1",
     "ioredis": "^5.4.1",
     "jsonwebtoken": "^9.0.2",
     "jszip": "^3.10.2",

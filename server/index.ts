@@ -284,7 +284,7 @@ async function main() {
     console.log(`     mongo:  ${mongoReady() ? 'connected' : 'ephemeral (no MONGODB_URI)'}`);
     console.log(`     redis:  ${cache.stats().status}`);
     console.log(
-      `     ai:     ${config.gemini.enabled ? `gemini (${config.gemini.models.join(' → ')})${config.gemini.autoGrade ? '' : ' · on demand'}` : 'off (set GEMINI_API_KEY to AI-grade short/long answers)'}`
+      `     ai:     ${config.gemini.enabled ? `${config.gemini.provider === 'vertex' ? 'Vertex AI' : 'Gemini Developer API'} (${config.gemini.models.join(' → ')})${config.gemini.autoGrade ? '' : ' · on demand'}` : `off (${config.gemini.configHint})`}`
     );
     console.log(
       `     email:  ${config.brevo.enabled ? `brevo · from ${config.brevo.senderName} <${config.brevo.senderEmail}> · contact inbox ${config.contact.inbox}` : 'off (set BREVO_API_KEY and BREVO_SENDER_EMAIL)'}`

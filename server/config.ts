@@ -5,6 +5,7 @@ const DEV_FALLBACK_SECRET = 'axiom-live-dev-secret-change-me';
 const nodeEnv = process.env.NODE_ENV ?? 'development';
 const isProduction = nodeEnv === 'production';
 const port = Number(process.env.PORT ?? 3000);
+const geminiProvider = resolveGeminiProvider();
 const DEFAULT_GEMINI_MODELS = [
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
@@ -241,13 +242,12 @@ export const config = {
     /** How long a faculty invite's "set your password" link works. */
     inviteTtlMs: 7 * 24 * 60 * 60 * 1000
   },
-  /**
-   * Gemini — AI evaluation of short / long answers.
-   * Enabled only when GEMINI_API_KEY is set; without it subjective answers fall
-   * back to answer-key matching (short) or manual review (long).
-   */
+  /** Gemini Developer API or Vertex AI configuration for all server-side AI calls. */
   gemini: {
+    provider: geminiProvider,
     apiKey: (process.env.GEMINI_API_KEY ?? '').trim(),
+    projectId: (process.env.GOOGLE_CLOUD_PROJECT ?? '').trim(),
+    location: (process.env.GOOGLE_CLOUD_LOCATION ?? 'global').trim() || 'global',
     /**
      * Tried in order. When a model is overloaded (503/429), times out or has been
      * retired (404), the grader cools it down and moves to the next one.
@@ -270,7 +270,14 @@ export const config = {
     /** AI_GRADING_DEBUG=true logs every Gemini call (model, status, latency) — no answer text. */
     debug: (process.env.AI_GRADING_DEBUG ?? '').trim().toLowerCase() === 'true',
     get enabled() {
-      return this.apiKey.length > 0 && this.models.length > 0;
+      return this.models.length > 0 && (this.provider === 'vertex'
+        ? this.projectId.length > 0 && this.location.length > 0
+        : this.apiKey.length > 0);
+    },
+    get configHint() {
+      return this.provider === 'vertex'
+        ? 'configure GOOGLE_CLOUD_PROJECT and Google ADC credentials'
+        : 'set GEMINI_API_KEY';
     }
   },
   /**
@@ -299,6 +306,14 @@ function listFromEnv(raw: string | undefined, fallback: string[]): string[] {
     .map((value) => value.trim())
     .filter(Boolean);
   return values.length ? values : fallback;
+}
+
+function resolveGeminiProvider(): 'developer' | 'vertex' {
+  const provider = (process.env.GEMINI_PROVIDER ?? 'developer').trim().toLowerCase();
+  if (provider !== 'developer' && provider !== 'vertex') {
+    throw new Error('GEMINI_PROVIDER must be either "developer" or "vertex".');
+  }
+  return provider;
 }
 
 function geminiModelsFromEnv(): string[] {
