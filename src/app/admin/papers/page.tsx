@@ -31,7 +31,7 @@ type PaperRow = Paper & { questionCount: number; examTitle: string | null };
 /** Shape returned by both `/papers/upload` and `/papers/text`. */
 type UploadResult = { paper: Paper; questions: unknown[] };
 
-const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.txt,.md';
+const ACCEPT = '.pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.txt,.md';
 
 const STEPS = [
   { key: 'read', label: 'Reading file' },
@@ -42,6 +42,7 @@ const STEPS = [
 
 const KIND_META: Record<string, { label: string; icon: typeof FileText }> = {
   pdf: { label: 'PDF', icon: FileText },
+  pptx: { label: 'PowerPoint', icon: FileText },
   docx: { label: 'Word', icon: FileText },
   image: { label: 'Image · OCR', icon: ImageIcon },
   text: { label: 'Text', icon: ClipboardPaste },
@@ -269,10 +270,10 @@ export default function PapersPage() {
                         Drop your question paper here, or click to browse
                       </p>
                       <p className="mt-1.5 max-w-sm text-[12.5px] leading-relaxed text-white/55">
-                        PDF, Word (.docx), photos/scans (PNG, JPG — OCR runs automatically) or plain text.
+                        PDF (including scans), PowerPoint (.pptx), Word (.docx), photos/scans (PNG, JPG — OCR runs automatically) or plain text.
                       </p>
                       <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                        {['PDF', 'DOCX', 'PNG · JPG', 'TXT'].map((f) => (
+                        {['PDF · OCR', 'PPTX', 'DOCX', 'PNG · JPG', 'TXT'].map((f) => (
                           <span
                             key={f}
                             className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] uppercase tracking-[0.1em] text-white/55"
@@ -372,7 +373,7 @@ export default function PapersPage() {
             <SectionHead eyebrow="Pipeline" title="What happens to your paper" />
             <ol className="mt-4 space-y-3">
               {[
-                { icon: FileUp, t: 'Text extraction', d: 'PDF text layer, Word body text, or OCR for photos and scans.' },
+                { icon: FileUp, t: 'Text extraction', d: 'PDF text layer and OCR for scans, PowerPoint slides, Word documents, or photos.' },
                 { icon: ScanLine, t: 'Question detection', d: 'Numbered items, options (A/B/C/D, roman), marks, blanks and true/false prompts.' },
                 { icon: Sparkles, t: 'Answer key merge', d: 'Inline "Ans:" lines and a global answer-key block are mapped to the right question.' },
                 { icon: CheckCircle2, t: 'Panel import', d: 'Every question lands in your bank with a timer, points, options and an edit + push button.' }

@@ -142,8 +142,8 @@ export type QuestionInput = Omit<
   'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'translations' | 'revealKit'
 >;
 
-/** An uploaded question paper (PDF / DOCX / image / pasted text), or one written by the AI generator. */
-export type PaperKind = 'pdf' | 'docx' | 'image' | 'text' | 'ai';
+/** An uploaded question paper (PDF / PPTX / DOCX / image / pasted text), or one written by the AI generator. */
+export type PaperKind = 'pdf' | 'pptx' | 'docx' | 'image' | 'text' | 'ai';
 
 export interface Paper {
   id: string;

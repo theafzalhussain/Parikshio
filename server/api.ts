@@ -1437,7 +1437,7 @@ api.post(
         const message =
           (err as { code?: string }).code === 'LIMIT_FILE_SIZE'
             ? 'File is larger than 20 MB. Split the paper into smaller files.'
-            : 'Upload failed. Try again with a PDF, DOCX, image or text file.';
+            : 'Upload failed. Try again with a PDF, PPTX, DOCX, image or text file.';
         return res.status(413).json({ error: message });
       }
       next();
@@ -1449,7 +1449,7 @@ api.post(
     const kind = kindForFile(file.originalname, file.mimetype);
     if (!kind) {
       return res.status(415).json({
-        error: 'Unsupported file. Upload a PDF, DOCX, image (PNG/JPG) or plain text file.'
+        error: 'Unsupported file. Upload a PDF, PPTX, DOCX, image (PNG/JPG) or plain text file.'
       });
     }
 

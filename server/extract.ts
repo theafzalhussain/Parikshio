@@ -699,8 +699,7 @@ function splitPaper(lines: string[]): { blocks: RawBlock[]; preamble: string[]; 
 // ── answer key block ──────────────────────────────────────────
 const KEY_HEADER = /^\s*(?:answer\s*keys?|answers|key\s+to\s+(?:the\s+)?questions|key)\s*(?:[:\-–]\s*|\s+(?=\(?\d)|$)/i;
 const KEY_PAIR = /(?:^|(?<=[\s,;(]))(?:Q\.?\s*)?(\d{1,3})\s*(?:\.(?!\d)|[-):–=])\s*/gi;
-const KEY_COMPACT_LINE = /^(?:\s*\d{1,3}\s+\(?[a-h]\)?(?=\s|$))+\s*$/i;
-const KEY_COMPACT_PAIR = /(\d{1,3})\s+\(?([a-h])\)?(?=\s|$)/gi;
+const KEY_COMPACT_PAIR = /(?:^|[\s,;|])(?:Q\.?\s*)?(\d{1,3})\s*(?:[.):\-–=]\s*)?\(?([a-h])\)?(?=$|[\s,;|])/gi;
 
 function cleanKeyValue(value: string): string {
   return value
@@ -756,7 +755,11 @@ function extractAnswerKey(lines: string[]): AnswerKey {
   };
   const append = (text: string) => {
     const t = text.trim();
-    if (t && lastKey && scope().has(lastKey)) scope().set(lastKey, `${scope().get(lastKey)}\n${t}`);
+    if (!t || !lastKey || !scope().has(lastKey)) return;
+    const previous = scope().get(lastKey) ?? '';
+    // Trailing notes after an objective key should not turn "B" into an unmatchable multi-line answer.
+    if (/^(?:\(?[a-h]\)?[.)]?|[1-8])$/i.test(previous.trim())) return;
+    scope().set(lastKey, `${previous}\n${t}`);
   };
 
   for (const rawLine of lines) {
@@ -800,9 +803,11 @@ function extractAnswerKey(lines: string[]): AnswerKey {
       if (!line) continue;
     }
 
-    if (KEY_COMPACT_LINE.test(line)) {
-      // "1 b 2 c 3 a"
-      for (const m of line.matchAll(KEY_COMPACT_PAIR)) {
+    const compactPairs = [...line.matchAll(KEY_COMPACT_PAIR)];
+    const compactRemainder = line.replace(KEY_COMPACT_PAIR, '').replace(/[\s,;|]+/g, '');
+    if (compactPairs.length && !compactRemainder) {
+      // "1 b 2 c", "1 B, 2 C", "Q1: B | Q2: C"
+      for (const m of compactPairs) {
         const n = Number(m[1]);
         if (n === 1 && last >= 2) nextScope(null);
         if (n > last) record(n, m[2].toUpperCase());
