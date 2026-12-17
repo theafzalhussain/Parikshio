@@ -317,7 +317,7 @@ export function QuestionEditModal({
           <div>
             <Label
               htmlFor="qe-accepted"
-              hint={form.type === 'fill' ? 'one per line · typo tolerant' : 'one per line · used as the AI marking reference'}
+              hint={form.type === 'fill' ? 'optional · leave blank for teacher review' : 'one per line · used as the AI marking reference'}
             >
               {form.type === 'fill' ? 'Accepted answers' : 'Model answer / key points'}
             </Label>

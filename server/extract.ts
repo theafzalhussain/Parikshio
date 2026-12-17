@@ -180,6 +180,13 @@ const SUBQUESTION_START =
 
 export function normaliseText(input: string): string {
   return input
+    .replace(/[\u200b\ufeff\u00ad]/g, '')
+    .replace(/[０-９]/g, x => String(x.charCodeAt(0) - 0xff10))
+    .replace(/：/g, ':')
+    .replace(/[¼¾]/g, (v, i, s) => (/\d/.test(s[i-1]) ? '' : '0') + (v === '¼' ? '.25' : '.75'))
+    .replace(/\b([13])\s*[\/⁄]\s*4(?=\s*(?:marks?\b|\]))/gi, (_, n) => String(+n / 4))
+    .replace(/(?:✅|✔|☑|✓)\ufe0f?/g, '✓')
+    .replace(/^([ \t]*)✓[ \t]*([a-h][.)]|\([a-h]\))[ \t]+/gim, '$1$2 ✓ ')
     .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
     .replace(/[\u2018\u2019]/g, "'")
@@ -312,7 +319,7 @@ const MARK_PATTERNS: {
   },
   // [Marks: 2] · (Marks 2)
   {
-    re: new RegExp(String.raw`[\(\[\{]\s*marks?\s*[:=\-]?\s*(${N})\s*[\)\]\}]`, 'i'),
+    re: new RegExp(String.raw`[\(\[\{]\s*(?:marks?|points?|pts?)\s*[:=\-]?\s*(${N})\s*[\)\]\}]`, 'i'),
     value: (m) => toPoints(m[1]),
     strength: 'explicit'
   },
@@ -320,7 +327,7 @@ const MARK_PATTERNS: {
   { re: new RegExp(String.raw`\[\s*(${N})\s*[Mm]\.?\s*\]`), value: (m) => toPoints(m[1]), strength: 'explicit' },
   { re: new RegExp(String.raw`[\(\{]\s*(${N})\s*M\.?\s*[\)\}]`), value: (m) => toPoints(m[1]), strength: 'explicit' },
   // Marks: 2 · Marks = 2
-  { re: new RegExp(String.raw`\bmarks?\s*[:=]\s*(${N})\b`, 'i'), value: (m) => toPoints(m[1]), strength: 'explicit' },
+  { re: new RegExp(String.raw`\b(?:marks?|points?|pts?|score)\s*[:=]\s*(${N})\b`, 'i'), value: (m) => toPoints(m[1]), strength: 'explicit' },
   // (2+3) · [1+1+2] at the end: marks per sub-part
   {
     re: /(?<=^|[\s?.!:;,_])[\(\[\{]\s*(\d{1,2}(?:\.\d)?(?:\s*\+\s*\d{1,2}(?:\.\d)?)+)\s*(?:marks?)?\s*[\)\]\}]\s*\.?$/i,
@@ -335,7 +342,7 @@ const MARK_PATTERNS: {
   },
   // "... 3 marks" · "... - 2 Marks." at the end (but not "scored 45 marks")
   {
-    re: new RegExp(String.raw`(?<=^|[\s\-–|,;:.?!_])(${N})\s*(?:marks?|mks?|pts?)\.?\s*$`, 'i'),
+    re: new RegExp(String.raw`(?<=^|[\s\-–|,;:.?!_])(${N})\s*(?:marks?|mks?|pts?|points?)\.?\s*$`, 'i'),
     value: (m) => toPoints(m[1]),
     strength: 'explicit',
     guard: /\b(?:out\s+of|of|scored?|scores|obtain(?:ed|s)?|got|gets|get|secured?|secures|total(?:\s+of)?)\s*$/i
@@ -699,7 +706,8 @@ function splitPaper(lines: string[]): { blocks: RawBlock[]; preamble: string[]; 
 // ── answer key block ──────────────────────────────────────────
 const KEY_HEADER = /^\s*(?:answer\s*keys?|answers|key\s+to\s+(?:the\s+)?questions|key)\s*(?:[:\-–]\s*|\s+(?=\(?\d)|$)/i;
 const KEY_PAIR = /(?:^|(?<=[\s,;(]))(?:Q\.?\s*)?(\d{1,3})\s*(?:\.(?!\d)|[-):–=])\s*/gi;
-const KEY_COMPACT_PAIR = /(?:^|[\s,;|])(?:Q\.?\s*)?(\d{1,3})\s*(?:[.):\-–=]\s*)?\(?([a-h])\)?(?=$|[\s,;|])/gi;
+const KEY_COMPACT_LINE = /^(?:\s*\d{1,3}\s+\(?[a-h]\)?(?=\s|$))+\s*$/i;
+const KEY_COMPACT_PAIR = /(\d{1,3})\s+\(?([a-h])\)?(?=\s|$)/gi;
 
 function cleanKeyValue(value: string): string {
   return value
@@ -755,11 +763,7 @@ function extractAnswerKey(lines: string[]): AnswerKey {
   };
   const append = (text: string) => {
     const t = text.trim();
-    if (!t || !lastKey || !scope().has(lastKey)) return;
-    const previous = scope().get(lastKey) ?? '';
-    // Trailing notes after an objective key should not turn "B" into an unmatchable multi-line answer.
-    if (/^(?:\(?[a-h]\)?[.)]?|[1-8])$/i.test(previous.trim())) return;
-    scope().set(lastKey, `${previous}\n${t}`);
+    if (t && lastKey && scope().has(lastKey)) scope().set(lastKey, `${scope().get(lastKey)}\n${t}`);
   };
 
   for (const rawLine of lines) {
@@ -773,7 +777,15 @@ function extractAnswerKey(lines: string[]): AnswerKey {
       inKeyBlock = true;
       line = line.slice(header[0].length).trim();
     }
-    if (!line || isNoiseLine(line)) continue;
+    if (!line || (isNoiseLine(line) && !(lastKey && scope().get(lastKey) === ''))) continue;
+    // Printed tables and compact keys copied from spreadsheets.
+    line = line.replace(/^[|\s]+|[|\s]+$/g, '').replace(/\s*\|\s*/g, ' ')
+      .replace(/^(?:q(?:uestion)?\.?\s*(?:no\.?|number)s?|ans(?:wers?)?)\s*[:.-]?\s+/i,'')
+      .replace(/\b(Q\.?\s*)?(\d{1,3})\s*[-.):=]\s*(?:ans(?:wer)?|correct option)\s*[:=.-]\s*/gi,'$2: ')
+      .replace(/(?:^|\s)\((\d{1,3})\)\s*/g,' $1: ').trim();
+    if (!gridNumbers && /^\d{1,3}\s+(?:true|false|[a-h]|t|f)(?:\s+\d{1,3}\s+(?:true|false|[a-h]|t|f))*$/i.test(line))
+      line = line.replace(/(\d+)\s+/g,'$1: ');
+    if (!gridNumbers && /^\d{1,3}\s+[\p{L}]/u.test(line)) line = line.replace(/^(\d+)\s+/, '$1: ');
 
     // Grid keys: a row of question numbers, then a row with one answer under each.
     //   1 2 3 4 5 …       b a d c c …
@@ -803,11 +815,9 @@ function extractAnswerKey(lines: string[]): AnswerKey {
       if (!line) continue;
     }
 
-    const compactPairs = [...line.matchAll(KEY_COMPACT_PAIR)];
-    const compactRemainder = line.replace(KEY_COMPACT_PAIR, '').replace(/[\s,;|]+/g, '');
-    if (compactPairs.length && !compactRemainder) {
-      // "1 b 2 c", "1 B, 2 C", "Q1: B | Q2: C"
-      for (const m of compactPairs) {
+    if (KEY_COMPACT_LINE.test(line)) {
+      // "1 b 2 c 3 a"
+      for (const m of line.matchAll(KEY_COMPACT_PAIR)) {
         const n = Number(m[1]);
         if (n === 1 && last >= 2) nextScope(null);
         if (n > last) record(n, m[2].toUpperCase());
@@ -815,6 +825,12 @@ function extractAnswerKey(lines: string[]): AnswerKey {
       continue;
     }
 
+    if (/^\d{1,3}[:.)=-]\s*$/.test(line)) {
+      const n = parseInt(line, 10);
+      if (n === 1 && last > 0) nextScope(null);
+      record(n, '');
+      continue;
+    }
     const pairs = [...line.matchAll(KEY_PAIR)].map((m) => ({
       n: Number(m[1]),
       start: m.index ?? 0,
@@ -846,7 +862,7 @@ function extractAnswerKey(lines: string[]): AnswerKey {
 }
 
 // ── answer-key matching ───────────────────────────────────────
-const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const normKey = (s: string) => s.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}+#%]/gu, '');
 const isTrueWord = (s: string) => /^(?:t|true|correct|right|yes)$/.test(normKey(s)) || normKey(s).startsWith('true');
 const isFalseWord = (s: string) => /^(?:f|false|incorrect|wrong|no)$/.test(normKey(s)) || normKey(s).startsWith('false');
 
@@ -861,11 +877,11 @@ function textMatch(target: string, options: string[]): number | null {
   const exact = options.findIndex((o) => normKey(o) === t);
   if (exact >= 0) return exact;
   if (t.length < 3) return null;
-  const partial = options.findIndex((o) => {
+  const partial = options.map((o, i) => ({o, i})).filter(({o}) => {
     const candidate = normKey(o);
     return candidate.length > 3 && (candidate.includes(t) || t.includes(candidate));
   });
-  return partial >= 0 ? partial : null;
+  return partial.length === 1 ? partial[0].i : null;
 }
 
 function optionIndexFromKey(key: string, options: string[], kind: MarkerKind | null): number | null {
@@ -899,6 +915,10 @@ function optionIndexFromKey(key: string, options: string[], kind: MarkerKind | n
     }
   }
 
+  if (kind !== 'number' && /^\d+$/.test(raw)) {
+    const literal = options.map((o,i) => o.trim() === raw ? i : -1).filter(i => i >= 0);
+    if (literal.length === 1) return literal[0];
+  }
   const numbered = /^[\(\[]?\s*([1-8])\s*[\)\].]?(?:\s+.*)?$/.exec(raw);
   if (numbered) {
     const idx = Number(numbered[1]) - 1;
@@ -1022,7 +1042,7 @@ const TICK_END = /\s*(?:\u2713|\(\s*(?:correct|right|ans)\s*\)|\[\s*(?:correct|r
 const TICK_START = /^(?:\u2713|\*)\s*/;
 
 function makeItem(rawText: string): Item {
-  const raw = rawText.trim();
+  const raw = rawText.trim().replace(/(✓|\(correct\))\s*(\[[\d.]+\]|\(\d+ marks?\))$/i,'$2 $1');
   let text = raw;
   let marked = false;
   if (TICK_END.test(text)) {
@@ -1224,6 +1244,11 @@ function parseBlock(block: RawBlock, columnMarks: boolean): ParsedBlock {
   let subMarks: number | null = null;
   if (options.length === 1 || (options.length >= 2 && (looksLikeSubQuestions(options) || writeStem))) {
     subMarks = subpartMarks(options);
+    // A marks column can land between two wrapped labels, e.g. Window[2] (g) Rename.
+    if (subMarks === null && writeStem && options.length >= 3) {
+      const annotation = options.filter(o => o.bare !== null && /\[\d+(?:\.\d+)?\]$/.test(o.text));
+      if (annotation.length === 1) subMarks = annotation[0].bare;
+    }
     const kind = optionKind;
     options.forEach((o, i) => {
       const text = o.marks === null && o.bare !== null && subMarks !== null ? o.bareCleaned : o.text;
@@ -1273,7 +1298,11 @@ function parseBlock(block: RawBlock, columnMarks: boolean): ParsedBlock {
     points = subMarks;
     marksSource = 'subparts';
   } else if (options.length >= 2) {
-    const optionMarks = options.find((o) => o.marks !== null)?.marks ?? null;
+    const tail = options[options.length - 1];
+    const trailingColumn = tail.bare !== null && /\[\d+(?:\.\d+)?\]$/.test(tail.text) &&
+      tail.bareCleaned && options.slice(0,-1).every(o => o.bare === null);
+    const optionMarks = options.find((o) => o.marks !== null)?.marks ?? (trailingColumn ? tail.bare : null);
+    if (trailingColumn) tail.text = tail.bareCleaned;
     if (optionMarks !== null) {
       points = optionMarks;
       marksSource = 'question';
@@ -1326,7 +1355,19 @@ function listNumbers(numbers: number[], max = 12): string {
 // ── entry point ───────────────────────────────────────────────
 export function parseQuestionPaper(rawText: string): ParseResult {
   const text = normaliseText(rawText);
-  const key = extractAnswerKey(text.split('\n'));
+  const prepared = text
+    .replace(/^\s*(?:answer\s*(?:key|sheet)s?|solutions|उत्तर\s*(?:कुंजी|माला))\s*(?:[.:-]|$)/gim,'Answer Key: ')
+    .replace(/[ \t]+(Answer\s*Key\s*:\s*(?:Q\s*)?\d)/gi,'\n$1')
+    .replace(/^(?:Q\.?\s*)?(\d+)[.)][ \t]+(?:ans(?:wer)?|correct option)[ \t]*[:=][ \t]*/gim,'$1: ')
+    .replace(/(^|[ \t]+)(correct[ \t]+(?:answer|choice|option)|right[ \t]+answer|model[ \t]+answer|ans(?:wer)?|sol(?:ution)?|उत्तर)[ \t]*(?:\.[ \t]*[:=]?|[:=\-]|is\b[ \t]*[:=]?)[ \t]*/gim,
+      (all,space,label,index,source) => {
+        const before = source.slice(Math.max(0,index-45),index);
+        if (/\b(?:choose|select|tick|the|your|an|correct|wrong|which|what|whose|one|this|that)$/i.test(before) ||
+          /[([]$/.test(before) || /^(?:[a-h][.)]|\([a-h]\))\s.*(?:[b-h][.)]|\([b-h]\))\s/i.test(source.slice(index+all.length,index+all.length+160))) return all;
+        if (space && /^(?:answer|solution)$/i.test(label) && /\.\s*$/.test(all) && !/\?\s*$/.test(before)) return all;
+        return (space ? '\n' : '')+'Ans: ';
+      });
+  const key = extractAnswerKey(prepared.split('\n'));
   // Footers go before lines are re-joined, so "Page 2 of 5" never sticks to a question.
   const lines = joinWrappedLines(key.remaining.filter((line) => !isNoiseLine(cleanLine(line))));
   const { blocks, preamble, sections } = splitPaper(lines);
@@ -1416,7 +1457,10 @@ export function parseQuestionPaper(rawText: string): ParseResult {
     else if (tfCue) type = 'truefalse';
     else if (STRONG_BLANK.test(prompt)) type = 'fill';
     else if (hint && hint !== 'mcq') type = hint;
-    else if (WEAK_BLANK.test(prompt)) type = 'fill';
+    else if (WEAK_BLANK.test(prompt) || /\b(?:is|are|was) (?:called|known as|referred to as)\s*[.:]?$/i.test(prompt)) {
+      type = 'fill';
+      if (!WEAK_BLANK.test(prompt)) prompt += ' ______';
+    }
     else type = writtenType(prompt, points, section?.objective ?? false);
     if (hint === 'mcq' && optionTexts.length < 2) {
       mcqWithoutOptions.push(block.number);
@@ -1453,11 +1497,20 @@ export function parseQuestionPaper(rawText: string): ParseResult {
         correctOptionIndex = optionIndexFromKey(keyText, optionTexts, parsed.optionKind);
         if (correctOptionIndex === null) notes.push(`Answer key "${keyText.slice(0, 60)}" could not be matched to an option`);
       }
-      if (correctOptionIndex === null && marked !== null) correctOptionIndex = marked;
+      if (correctOptionIndex === null && marked !== null && !keyText) correctOptionIndex = marked;
+      const separate = parsed.answer && fromKeyBlock.value ? optionIndexFromKey(fromKeyBlock.value,optionTexts,parsed.optionKind) : null;
+      if ((marked !== null && correctOptionIndex !== marked) || (separate !== null && separate !== correctOptionIndex) || markedIndexes.length > 1) {
+        notes.push('Conflicting answer indicators. Review the original paper.');
+        correctOptionIndex = null;
+      }
       if (correctOptionIndex === null && !keyText) notes.push('No answer key found; mark the correct option manually');
     } else if (type === 'truefalse') {
       let truth: boolean | null = keyText ? truthFromKey(keyText, optionTexts) : null;
-      if (truth === null && marked !== null && optionTexts.length === 2) truth = isTrueWord(optionTexts[marked]);
+      if (marked !== null && optionTexts.length === 2) {
+        const indicated = isTrueWord(optionTexts[marked]);
+        truth = !keyText || truth === indicated ? indicated : null;
+      }
+      if (markedIndexes.length > 1 || (parsed.answer && fromKeyBlock.value && truthFromKey(fromKeyBlock.value,optionTexts) !== truth)) truth = null;
       if (keyText && truth === null) notes.push(`Answer key "${keyText.slice(0, 60)}" is not True or False`);
       if (!keyText && truth === null) notes.push('No answer key found; pick True or False manually');
       options = ['True', 'False'];
@@ -1466,7 +1519,13 @@ export function parseQuestionPaper(rawText: string): ParseResult {
       options = [];
       if (keyText) {
         const flat = keyText.replace(/\n/g, ' ').replace(/[,;]+\s*$/, '');
-        if (type === 'fill') acceptedAnswers = boundAnswers(splitAlternatives(stripLabel(flat)));
+        if (type === 'fill') {
+          acceptedAnswers = boundAnswers(splitAlternatives(stripLabel(flat)));
+          if (parsed.answer && fromKeyBlock.value && normKey(flat) !== normKey(fromKeyBlock.value)) {
+            acceptedAnswers = [];
+            notes.push('Conflicting fill answers. Review the original paper.');
+          }
+        }
         else if (type === 'short') acceptedAnswers = boundAnswers([stripLabel(flat)]);
         else acceptedAnswers = boundAnswers(keyPoints(keyText).map(stripLabel)); // long: one key point per line
       } else if (type === 'fill') {
@@ -1480,7 +1539,7 @@ export function parseQuestionPaper(rawText: string): ParseResult {
     const minAnswerWords = defaultMinAnswerWords({ type, points, prompt, acceptedAnswers }, instructions);
 
     if (type === 'mcq') withOptions += 1;
-    if (keyText || marked !== null) withAnswers += 1;
+    if (correctOptionIndex !== null || acceptedAnswers.length) withAnswers += 1;
 
     let score = 1;
     if ((type === 'mcq' || type === 'truefalse') && correctOptionIndex === null) score -= 0.4;
@@ -1508,7 +1567,12 @@ export function parseQuestionPaper(rawText: string): ParseResult {
       raw: [String(block.number), ...block.lines].join('\n'),
       section: section ? section.text.slice(0, 160) : null
     });
-    if (section) sectionPoints.set(section, [...(sectionPoints.get(section) ?? []), points]);
+    if (notes.some(note => note.startsWith('Conflicting'))) warnings.push('Conflicting key indicators on question '+block.number+'. Check the paper.');
+    if (section) {
+      const totals = sectionPoints.get(section) ?? [];
+      totals.push(points);
+      sectionPoints.set(section, totals);
+    }
   });
 
   // ── paper-level review hints
@@ -1528,21 +1592,8 @@ export function parseQuestionPaper(rawText: string): ParseResult {
       'No numbered questions were detected. Make sure each question starts with a number (1., 2) or Q1) — or paste the questions as text.'
     );
   }
-  const missingKey = questions.filter(
-    (q) =>
-      ((q.type === 'mcq' || q.type === 'truefalse') && q.correctOptionIndex === null) ||
-      (q.type === 'fill' && q.acceptedAnswers.length === 0)
-  );
-  if (missingKey.length && withAnswers === 0) {
-    warnings.push(
-      `This file has no answer key, so ${missingKey.length} MCQ / True-False / fill-in question(s) cannot be graded yet (${listNumbers(missingKey.map((q) => q.number))}). ` +
-        'Add an "Answer Key" section at the end of the paper (for example: Answer Key: 1-c, 2-d, 11-hardware, 16-False) and upload again, or set each answer with Edit.'
-    );
-  } else if (missingKey.length) {
-    warnings.push(
-      `${missingKey.length} MCQ / True-False / fill-in question(s) have no detectable answer key (${listNumbers(missingKey.map((q) => q.number))}). Set the answer with Edit before publishing.`
-    );
-  }
+  const missingKey = questions.filter(q => (q.type === 'mcq' || q.type === 'truefalse') && q.correctOptionIndex === null);
+  if (missingKey.length) warnings.push(`At import, ${missingKey.length} choice questions needed review (${listNumbers(missingKey.map(q=>q.number))}). Check the current badges below.`);
   if (defaulted.length) {
     warnings.push(
       `Marks were not stated for ${listNumbers(defaulted)}, so default points were used (1 objective, 2 short, 5 long). Check them before publishing.`

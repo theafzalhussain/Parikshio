@@ -12,7 +12,7 @@ Hindi word for an examination.
 
 **Website:** [www.parikshio.tech](https://www.parikshio.tech/)
 
-Stack: **Next.js 14 + TypeScript + Tailwind CSS** · **Node.js + Express** · **MongoDB** · **Redis** · **Socket.io**
+Stack: **Next.js 15 + TypeScript + Tailwind CSS** · **Node.js + Express** · **MongoDB** · **Redis** · **Socket.io**
 
 > **Naming note:** a few internal identifiers keep the project's original
 > codename on purpose: browser storage keys (`axiom.token`, `axiom.user`,
@@ -81,7 +81,7 @@ MONGODB_URI=mongodb://127.0.0.1:27017/axiom_live
 REDIS_URL=redis://127.0.0.1:6379
 ```
 
-Without these the platform runs in **ephemeral engine mode** (in-memory store + in-memory cache) with identical behaviour — handy for demos, CI and sandboxes.
+Development without MONGODB_URI uses a temporary demo store. Production requires MongoDB. See [deployment and checks](DEPLOY-PARIKSHIO.md).
 
 ### Scripts
 
@@ -333,7 +333,7 @@ Never put a server secret (`JWT_SECRET`, `MONGODB_URI`, `REDIS_URL`, `GEMINI_API
 * On Render's free plan the service sleeps after about 15 minutes without traffic, and the first request then waits for it to start. A free uptime monitor that requests `https://<render-host>/healthz` every 10 minutes keeps it awake; the Starter plan does not sleep.
 * Public signup creates student accounts only. Faculty/admin accounts must be provisioned through a trusted operational process; the public signup and Google signup endpoints cannot grant admin access. The owner grants faculty access from the owner console (below): approving a "Faculty access" request, or **Users → Add faculty**, raises an existing account to faculty or creates one and emails a 7-day "set your password" link. No database edit or restart is needed.
 * Production does not seed demo users or sample assessments. Create the first faculty account from the owner console (**Users → Add faculty**).
-* Offline answers are stored on the device and sync when connectivity returns, but production accepts them only while the question is open (plus the existing short in-flight grace); client-reported answer times are never trusted for scoring.
+* Offline submissions have a 45-second extra server delivery window, configurable from 0 to 120 seconds. Results wait for that window. See DEPLOY-PARIKSHIO.md for the limits.
 * If deployed behind a reverse proxy, set `TRUSTED_PROXIES` to its exact IP address or CIDR range(s). Leave it blank when there is no trusted proxy; forwarded IP headers are ignored by default.
 * Horizontal scale: run N app instances behind a load balancer with a **Socket.io Redis adapter** (`@socket.io/redis-adapter`) so rooms span instances — the cache layer already speaks Redis.
 * The in-memory hot path is single-process by design (seed data + live exam state). For multi-instance deployments move `store` reads to Mongo/Redis behind the same `db.*` interface — the call sites are already isolated in `server/store.ts`.

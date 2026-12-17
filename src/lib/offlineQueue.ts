@@ -239,6 +239,7 @@ async function deliver(record: PendingAnswer): Promise<Verdict> {
         questionId: record.questionId,
         answer: record.answer,
         offline: true,
+        pushedAt: record.pushedAt,
         ...(record.auto ? { auto: true } : {})
       }
     });

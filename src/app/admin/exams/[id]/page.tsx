@@ -101,6 +101,7 @@ const queueTypeLabel = (t: 'all' | QuestionType) => (t === 'all' ? 'All' : t ===
 
 /** Rows the "AI-grade pending" bulk action would pick up. */
 const awaitsAi = (r: FeedRow) =>
+  !r.lateReview &&
   isSubjectiveType(r.questionType) &&
   r.gradedBy !== 'manual' &&
   r.answer.trim().length > 0 &&
@@ -162,6 +163,23 @@ export default function ControlRoomPage() {
   const [grading, setGrading] = useState<Detail['responses'][number] | null>(null);
   const [gradeValue, setGradeValue] = useState('');
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  async function testAi() {
+    setTestingAi(true);
+    try {
+      const { evaluation } = await api<{ evaluation: { model: string; score: number } }>('/grading/evaluate', {
+        method: 'POST',
+        body: {
+          question: { type: 'short', prompt: 'What does RAM do?', points: 2, minAnswerWords: 0,
+            acceptedAnswers: ['RAM temporarily stores data and instructions used by running programs.'] },
+          answer: 'RAM holds the data and instructions currently being used by running programs in temporary memory.'
+        }
+      });
+      push({ kind: 'success', title: 'Gemini responded', body: `${evaluation.model} · sample answer scored ${evaluation.score}/2. No student data sent.` });
+    } catch (err) {
+      push({ kind: 'error', title: 'AI check failed', body: (err as Error).message });
+    } finally { setTestingAi(false); }
+  }
   const [engine, setEngine] = useState<GradingStatus | null>(null);
   const [aiBusyId, setAiBusyId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -647,6 +665,8 @@ export default function ControlRoomPage() {
       action={
         <div className="flex flex-wrap items-center gap-2">
           <AiEngineBadge status={engine} busy={aiInFlight} />
+          <Button variant="secondary" size="sm" loading={testingAi} onClick={testAi}
+            title="Send a sample answer to Gemini without storing it">Test AI</Button>
           {exam && <StatusPill status={exam.status} />}
           {exam && (
             <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}>
@@ -1062,7 +1082,7 @@ export default function ControlRoomPage() {
                       <Avatar name={r.studentName} size={26} />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13px] text-white/80">
-                          {r.studentName}
+                          {r.studentName}{r.lateReview && <span className="ml-2 text-amber-300">Late · review manually</span>}
                           {(r.studentCode ?? studentCodes[r.studentId]) && (
                             <span className="ml-1.5 font-mono text-[11px] tracking-[0.04em] text-gold-200/75">
                               {r.studentCode ?? studentCodes[r.studentId]}
@@ -1369,7 +1389,7 @@ export default function ControlRoomPage() {
                 </div>
               )}
             </div>
-            {isSubjectiveType(gradingRow.questionType) && (
+            {!gradingRow.lateReview && isSubjectiveType(gradingRow.questionType) && (
               <AiEvaluationCard
                 response={gradingRow}
                 aiEnabled={aiEnabled}

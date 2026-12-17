@@ -1,11 +1,12 @@
 import http from 'node:http';
+import { refreshModels } from './gemini';
 import express from 'express';
 import { Server } from 'socket.io';
 import { config, isProd } from './config';
 import { api } from './api';
 import { ownerApi } from './owner';
 import { cache } from './cache';
-import { initMongo, mongoReady } from './mongo';
+import { initMongo, mongoReady, storageReady, storageGuard, drainWrites } from './mongo';
 import { seedIfEmpty } from './seed';
 import { db, store } from './store';
 import { backfillStudentCodes, studentCodeOf } from './studentCode';
@@ -59,6 +60,7 @@ async function main() {
   await ensurePortFree(config.port);
   await cache.init();
   await initMongo();
+  void refreshModels();
   if (!isProd) seedIfEmpty();
   // Every student account carries a Student ID, including ones from before IDs existed.
   const studentIds = backfillStudentCodes();
@@ -89,7 +91,8 @@ async function main() {
   app.get('/healthz', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.json({ ok: true });
+    const ok = storageReady();
+    res.status(ok ? 200 : 503).json({ ok });
   });
 
   // Baseline hardening for every response. Pages get their full policy
@@ -132,6 +135,7 @@ async function main() {
     }
     nextFn();
   });
+  app.use('/api', storageGuard);
   app.use('/api/owner', ownerApi);
   app.use('/api', api);
   // An unknown API path is a JSON 404, not the website's HTML 404 page.
@@ -284,7 +288,7 @@ async function main() {
     console.log(`     mongo:  ${mongoReady() ? 'connected' : 'ephemeral (no MONGODB_URI)'}`);
     console.log(`     redis:  ${cache.stats().status}`);
     console.log(
-      `     ai:     ${config.gemini.enabled ? `${config.gemini.provider === 'vertex' ? 'Vertex AI' : 'Gemini Developer API'} (${config.gemini.models.join(' → ')})${config.gemini.autoGrade ? '' : ' · on demand'}` : `off (${config.gemini.configHint})`}`
+      `     ai:     ${config.gemini.enabled ? `gemini (${config.gemini.models.join(' → ')})${config.gemini.autoGrade ? '' : ' · on demand'}` : 'off (set GEMINI_API_KEY to AI-grade short/long answers)'}`
     );
     console.log(
       `     email:  ${config.brevo.enabled ? `brevo · from ${config.brevo.senderName} <${config.brevo.senderEmail}> · contact inbox ${config.contact.inbox}` : 'off (set BREVO_API_KEY and BREVO_SENDER_EMAIL)'}`
@@ -297,8 +301,8 @@ async function main() {
 
   const shutdown = () => {
     clearInterval(clock);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000);
+    server.close(() => { void drainWrites().then(() => process.exit(0)); });
+    setTimeout(() => process.exit(1), 15000).unref();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

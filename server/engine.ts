@@ -38,6 +38,7 @@ import { buildReveals, onRevealReady, prepareReveal, warmReveal } from './reveal
 import { studentCodeOf } from './studentCode';
 import {
   aiGradingEnabled,
+  localGrade,
   broadcastGradeChange,
   forgetAiWork,
   gradeTranslatedAnswer,
@@ -797,7 +798,7 @@ export async function pushQuestion(
   // allowance is part of that window: a device that submits a half-written
   // answer at the deadline must beat the lock, or its answer is refused as
   // expired and the work is lost anyway.
-  const lockAt = endsAt + config.graceMs + config.autoSubmitGraceMs;
+  const lockAt = endsAt + config.graceMs + Math.max(config.autoSubmitGraceMs, config.offlineSyncGraceMs);
   lockTimers.set(
     exam.id,
     setTimeout(() => {
@@ -929,6 +930,7 @@ export interface SubmitPayload {
   answer: string;
   /** The answer was held in the device's offline outbox and is being replayed. */
   offline?: boolean;
+  pushedAt?: number;
   /**
    * The device submitted this by itself because the question's timer ran out,
    * rather than the student pressing Submit. It earns a slightly longer grace
@@ -957,7 +959,7 @@ function resolveWindow(
   // An offline replay and an expiry auto-submit each get their own allowance on
   // top of the in-flight grace; a student pressing Submit gets neither.
   const allowance =
-    (offline ? config.offlineSyncGraceMs : 0) + (payload.auto === true ? config.autoSubmitGraceMs : 0);
+    Math.max(offline ? config.offlineSyncGraceMs : 0, payload.auto === true ? config.autoSubmitGraceMs : 0);
   const current = exam.current;
 
   if (current && current.questionId === payload.questionId) {
@@ -1049,6 +1051,8 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
   if (!resolved.ok) return resolved;
   const { pushedAt, endsAt, replayed, attempt } = resolved.window;
 
+  if (payload.offline && payload.pushedAt !== undefined && payload.pushedAt !== pushedAt)
+    return { ok: false, code: 409, error: 'This answer belongs to an earlier timer.', reason: 'question-inactive' };
   const question = db.questionById(payload.questionId);
   if (!question) return { ok: false, code: 404, error: 'Question not found', reason: 'question-missing' };
 
@@ -1059,7 +1063,7 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
     return { ok: false, code: 409, error: 'You already answered this question', reason: 'duplicate' };
 
   // Client clocks are untrusted; score latency using the server's receipt time.
-  const answeredAt = Math.min(now, endsAt + config.graceMs);
+  const answeredAt = now;
 
   // Dual-mode grading, key first.
   //
@@ -1070,13 +1074,17 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
   // call on it. This is what keeps a live session and the question bank in
   // agreement: if the bank shows an answer as correct, answering that way
   // scores those marks.
-  const keyed = gradeAnswer(question, payload.answer);
+  // A teacher can reveal a solution early. Preserve a delayed submission
+  // in that window for faculty review, without automatically awarding marks.
+  const reviewLate = !!payload.offline && (!!exam.answersShown?.includes(question.id) || !!(attempt && exam.set?.closed));
+  const autoAi = wantsAutoAi(question, payload.answer);
+  const keyed = autoAi ? gradeAnswer(question, payload.answer) : localGrade(question, payload.answer);
   const worth = Number.isFinite(question.points) && question.points > 0 ? question.points : 0;
   const settledByKey = keyed.grade === 'correct' && keyed.awarded >= worth;
-  const useAi = !settledByKey && wantsAutoAi(question, payload.answer);
-  const provisional = useAi ? { grade: 'pending' as const, awarded: 0 } : keyed;
+  const useAi = !reviewLate && !settledByKey && autoAi;
+  const provisional = reviewLate || useAi ? { grade: 'pending' as const, awarded: 0 } : keyed;
   // A Hindi answer to an English key is translated first (async); until then it is pending.
-  const translateFirst = !useAi && needsAnswerTranslation(question, payload.answer, provisional.grade);
+  const translateFirst = !reviewLate && !useAi && needsAnswerTranslation(question, payload.answer, provisional.grade);
   const { grade, awarded } = translateFirst ? { grade: 'pending' as const, awarded: 0 } : provisional;
   const response: Response = {
     id: uid('rsp_'),
@@ -1092,6 +1100,7 @@ export function submitAnswer(exam: Exam, student: PublicUser, payload: SubmitPay
     grade,
     awarded,
     manual: false,
+    ...(reviewLate ? { lateReview: true } : {}),
     ...(payload.offline === true ? { offline: true, syncedAt: now } : {}),
     ...(payload.auto === true ? { autoSubmitted: true } : {}),
     ...(grade !== 'pending' ? { gradedBy: 'key' as const, gradedAt: now } : {})
@@ -1130,6 +1139,7 @@ export function manualGrade(response: Response, awarded: number): Response {
   const safe = Number.isFinite(awarded) ? awarded : 0;
   response.awarded = Math.max(0, Math.min(safe, ceiling));
   response.manual = true;
+  response.lateReview = undefined;
   response.gradedBy = 'manual';
   // Timestamped so an AI evaluation that was already in flight does not
   // overwrite this score when it lands.
@@ -1275,7 +1285,8 @@ export function rearmTimers(): void {
     if (exam.current.locked) continue;
     const timer = lockTimers.get(exam.id);
     if (timer) clearTimeout(timer);
-    const remaining = exam.current.endsAt - Date.now();
+    const remaining = exam.current.endsAt + config.graceMs +
+      Math.max(config.autoSubmitGraceMs, config.offlineSyncGraceMs) - Date.now();
     lockTimers.set(
       exam.id,
       setTimeout(

@@ -18,6 +18,7 @@ import {
   Timer,
   Trash2
 } from 'lucide-react';
+import { KeyReview } from '@/components/admin/KeyReview';
 import { AdminShell } from '@/components/AdminShell';
 import { BulkPushDialog } from '@/components/admin/BulkPushDialog';
 import { Badge, Divider, EmptyState, Panel, SectionHead } from '@/components/ui/Panel';
@@ -235,6 +236,7 @@ export default function PaperWorkbenchPage() {
             </div>
           </div>
 
+          <KeyReview questions={filtered} reload={load} ai={aiOn} />
           {/* summary */}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
@@ -271,13 +273,13 @@ export default function PaperWorkbenchPage() {
             ))}
           </div>
 
-          {paper.warnings.length > 0 && (
+          {paper.warnings.filter(w=>missingKeys || !w.startsWith('At import,')).length > 0 && (
             <Panel className="border-amber-400/20 bg-amber-400/[0.04] p-4">
               <p className="flex items-center gap-2 text-[13px] font-medium text-amber-300">
                 <AlertTriangle className="h-3.5 w-3.5" /> Parser notes for this file
               </p>
               <ul className="mt-2 space-y-1">
-                {paper.warnings.map((w) => (
+                {paper.warnings.filter(w=>missingKeys || !w.startsWith('At import,')).map((w) => (
                   <li key={w} className="text-[12.5px] leading-relaxed text-white/60">
                     • {w}
                   </li>
@@ -343,7 +345,7 @@ export default function PaperWorkbenchPage() {
                         <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                           <TypePill type={q.type} />
                           <Badge tone="neutral">{typeLabel(q.type)}</Badge>
-                          <span className="num text-[12px] text-white/50">{q.points} pts</span>
+                          <span className="num text-[12px] text-white/50">{q.points} pts · {q.marksSource === 'default' ? 'estimated' : q.marksSource ?? 'imported'}</span>
                           {minWords > 0 && (
                             <span
                               className="num text-[12px] text-white/50"

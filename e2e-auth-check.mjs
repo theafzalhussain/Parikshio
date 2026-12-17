@@ -64,7 +64,7 @@ if (providerDisabled) {
   ok(
     'popup opened towards Google / firebase auth handler',
     /accounts\.google\.com|firebaseapp\.com\/__\/auth/.test(popupUrl),
-    popupUrl.slice(0, 90) || 'no popup'
+    popupUrl.split('?')[0] || 'no popup'
   );
 }
 ok(
@@ -86,7 +86,7 @@ ok('stayed on /login', new URL(page.url()).pathname === '/login');
 
 // ── 3. Real login redirects to the admin dashboard ──
 console.log('\n3) real admin login');
-await page.goto(`${BASE}/login`, { waitUntil: 'networkidle' });
+await page.goto(`${BASE}/login?role=faculty`, { waitUntil: 'networkidle' });
 await page.getByLabel(/email/i).first().fill('admin@axiom.edu');
 await page.locator('input[type="password"]').first().fill('admin123');
 await page.getByRole('button', { name: /^log in/i }).first().click();
@@ -158,7 +158,7 @@ const devLink = await page.evaluate(async (em) => {
   const j = await r.json();
   return j.devLink ?? null;
 }, email);
-ok('dev reset link returned', Boolean(devLink), String(devLink).slice(0, 48));
+ok('dev reset link returned', Boolean(devLink), devLink ? 'received' : 'missing');
 
 await page.goto(`${BASE}${devLink}`, { waitUntil: 'networkidle' });
 const pwFields = page.locator('input[type="password"]');
@@ -173,7 +173,7 @@ ok('signed in with a fresh session after reset', Boolean(afterReset));
 // ── 7. An invalid reset link shows the dead-link state ──
 console.log('\n7) invalid reset link');
 await page.goto(`${BASE}/reset-password?token=totally-bogus&email=x%40y.com`, { waitUntil: 'networkidle' });
-await pwFields.first().fill('WhateverPass9').catch(() => {});
+await pwFields.first().fill('WhateverPass9', {timeout:2000}).catch(() => {});
 const bogusBody = await page.locator('body').innerText();
 ok('page renders without crashing', bogusBody.length > 50);
 

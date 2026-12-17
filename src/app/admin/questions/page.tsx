@@ -17,6 +17,7 @@ import {
   X
 } from 'lucide-react';
 import { PushDialog } from '@/components/PushDialog';
+import { KeyReview } from '@/components/admin/KeyReview';
 import { AdminShell } from '@/components/AdminShell';
 import { BulkEditDialog } from '@/components/admin/BulkEditDialog';
 import { BulkPushDialog } from '@/components/admin/BulkPushDialog';
@@ -263,6 +264,7 @@ export default function QuestionBankPage() {
       }
     >
       <div className="space-y-4">
+        <KeyReview questions={filtered} reload={load} ai={aiOn} />
         {/* toolbar */}
         <Panel className="flex flex-wrap items-center gap-2.5 p-3">
           <div className="relative min-w-[200px] flex-1">
@@ -380,7 +382,7 @@ export default function QuestionBankPage() {
                       <span className="num inline-flex items-center gap-1 text-[12px] text-white/50">
                         <Timer className="h-3 w-3" /> {q.timerSeconds}s
                       </span>
-                      <span className="num text-[12px] text-white/50">{q.points} pts</span>
+                      <span className="num text-[12px] text-white/50">{q.points} pts{q.marksSource === 'default' && ' · estimated'}</span>
                       {q.sourcePaperId && (
                         <Link href={`/admin/papers/${q.sourcePaperId}`}>
                           <Badge tone="sky">from paper</Badge>
@@ -776,7 +778,7 @@ export default function QuestionBankPage() {
           {needsAnswers && (
             <div>
               {form.type === 'fill' ? (
-                <Label htmlFor="qf-accepted" hint="one per line · matching is case & typo tolerant">Accepted answers</Label>
+                <Label htmlFor="qf-accepted" hint="optional · leave blank for teacher review">Accepted answers</Label>
               ) : (
                 <Label
                   htmlFor="qf-accepted"

@@ -270,10 +270,10 @@ export default function PapersPage() {
                         Drop your question paper here, or click to browse
                       </p>
                       <p className="mt-1.5 max-w-sm text-[12.5px] leading-relaxed text-white/55">
-                        PDF (including scans), PowerPoint (.pptx), Word (.docx), photos/scans (PNG, JPG — OCR runs automatically) or plain text.
+                        PDF, PowerPoint (.pptx), Word (.docx), photos/scans (PNG, JPG — OCR runs automatically) or plain text.
                       </p>
                       <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-                        {['PDF · OCR', 'PPTX', 'DOCX', 'PNG · JPG', 'TXT'].map((f) => (
+                        {['PDF', 'DOCX', 'PNG · JPG', 'TXT'].map((f) => (
                           <span
                             key={f}
                             className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] uppercase tracking-[0.1em] text-white/55"
@@ -373,7 +373,7 @@ export default function PapersPage() {
             <SectionHead eyebrow="Pipeline" title="What happens to your paper" />
             <ol className="mt-4 space-y-3">
               {[
-                { icon: FileUp, t: 'Text extraction', d: 'PDF text layer and OCR for scans, PowerPoint slides, Word documents, or photos.' },
+                { icon: FileUp, t: 'Text extraction', d: 'PDF, Word and slide text, with English OCR for photos and scanned PDF pages.' },
                 { icon: ScanLine, t: 'Question detection', d: 'Numbered items, options (A/B/C/D, roman), marks, blanks and true/false prompts.' },
                 { icon: Sparkles, t: 'Answer key merge', d: 'Inline "Ans:" lines and a global answer-key block are mapped to the right question.' },
                 { icon: CheckCircle2, t: 'Panel import', d: 'Every question lands in your bank with a timer, points, options and an edit + push button.' }

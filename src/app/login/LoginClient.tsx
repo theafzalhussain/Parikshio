@@ -171,7 +171,7 @@ export function LoginClient({ initialRole, next }: { initialRole: AuthRole; next
       title: `Welcome back, ${firstName(authed.name)}`,
       body: authed.role === 'admin' ? 'Opening the faculty console…' : 'Opening your exam lobby…'
     });
-    router.replace(landingFor(authed.role, next));
+    // The authenticated-user effect above owns navigation, including Google sign-in.
   }
 
   /** Shows a sign-in failure, with a shortcut when the fix is another tab or the sign-up page. */

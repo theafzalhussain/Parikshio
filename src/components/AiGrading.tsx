@@ -56,10 +56,12 @@ export function AiEngineBadge({ status, busy }: { status: GradingStatus | null; 
   if (!status.ai.enabled)
     return (
       <Badge tone="neutral" className="normal-case tracking-normal">
-        <Bot className="h-3 w-3" /> AI grader off
+        <Bot className="h-3 w-3" /> AI off · Set GEMINI_API_KEY on the API server
       </Badge>
     );
   const inFlight = busy ?? status.ai.queued + status.ai.running;
+  if (status.ai.lastError && !inFlight && !status.ai.quotaExhausted)
+    return <span role="status" className="max-w-sm break-words text-xs text-amber-300">AI grading · {status.ai.lastError}</span>;
   if (status.ai.quotaExhausted && inFlight === 0)
     return (
       <Badge tone="amber" className="normal-case tracking-normal">

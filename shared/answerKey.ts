@@ -421,3 +421,36 @@ export function keyAward(q: KeyInput, match: KeyMatch): number {
   const capped = Math.min(worth - step, scaled);
   return Math.max(0, Math.round(Math.max(step, capped) * 100) / 100);
 }
+
+/** Stronger local evidence when a model cannot evaluate a written answer.
+ * Match distinct clauses rather than pooling key words across unrelated facts.
+ * Leave uncertain, negated or incomplete explanations at the existing floor.
+ */
+export function completeLocalAnswer(q: KeyInput, answer: string, match: KeyMatch): boolean {
+  if (match.kind !== 'coverage' || match.coverage < 1 || !match.prose || !match.required) return false;
+  if (/\b(?:never|no|not|without|false|incorrect|ignore|except|instead|cannot|neither|wrong)\b|n['’]t\b|नहीं/i.test(answer + ' ' + match.points.map(p => p.text).join(' '))) return false;
+  if (match.answerWords < Math.max(4, match.referenceWords * 0.7) || match.answerWords > match.referenceWords * 2.5) return false;
+  const clauses = answer.split(/[;!?\n]|\.(?:\s+|$)|(?:,\s+|\s+and\s+)(?=(?!it\b)[\w-]+\s+(?:[\w-]+\s+)?(?:is|are|means)\b)/i)
+    .map(s => contentTokens(s)).filter(words => words.length);
+  const used = new Set<number>();
+  for (const point of match.points) {
+    const [label, ...body] = point.text.split(':');
+    const value = body.join(':');
+    const alternatives = value && /\bor\b/i.test(value) ? value.split(/\s+or\s+|,\s*/i).map(v => label + ' ' + v) : [point.text];
+    const found = clauses.findIndex((words, i) => !used.has(i) && alternatives.some(text => {
+      const tokens = contentTokens(text);
+      if (tokens.length < 2 || words[0] !== tokens[0] && (value || tokens.length < 5)) return false;
+      if (!tokens.every(t => words.includes(t))) return false;
+      // Preserve relation order. Labelled statements may switch active/passive voice.
+      if (value && tokens.length >= 6) return words.indexOf(tokens[1]) < words.indexOf(tokens[2]);
+      let pos = -1;
+      for (const token of tokens) {
+        pos = words.indexOf(token, pos + 1);
+        if (pos < 0) return false;
+      }
+      return true;
+    }));
+    if (found >= 0) used.add(found);
+  }
+  return used.size >= match.required;
+}

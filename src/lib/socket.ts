@@ -20,6 +20,7 @@ export function getSocket(): AxiomSocket {
   singleton = io(API_ORIGIN || undefined, {
     auth: { token },
     transports: ['websocket', 'polling'],
+    tryAllTransports: true,
     reconnection: true,
     reconnectionDelay: 800,
     reconnectionAttempts: Infinity

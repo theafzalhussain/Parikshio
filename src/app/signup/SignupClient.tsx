@@ -137,7 +137,7 @@ export function SignupClient({ initialRole, next }: { initialRole: AuthRole; nex
       title,
       body: authed.role === 'admin' ? 'Opening the faculty console…' : 'Opening your exam lobby…'
     });
-    router.replace(landingFor(authed.role, next));
+    // The authenticated-user effect above owns navigation.
   }
 
   async function submit(e: React.FormEvent) {

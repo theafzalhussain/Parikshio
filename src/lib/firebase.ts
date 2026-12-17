@@ -46,6 +46,8 @@ function describe(code: string, fallback: string): string {
       return 'Google sign-in was cancelled.';
     case 'auth/popup-blocked':
       return 'Your browser blocked the Google popup. Allow popups for this site and try again.';
+    case 'auth/internal-error':
+      return 'Google sign-in could not start. Check connectivity to Google and Firebase, or use your email and password.';
     case 'auth/network-request-failed':
       return 'Network problem reaching Google. Check your connection and try again.';
     case 'auth/unauthorized-domain':

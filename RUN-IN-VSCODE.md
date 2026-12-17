@@ -13,7 +13,7 @@ Bhai, neeche exact steps hain. Total time: **~2 minute** (pehli baar `npm instal
 | Git (optional) | `git -v` | https://git-scm.com |
 | Docker Desktop (optional — sirf MongoDB/Redis ke liye) | `docker -v` | https://www.docker.com/products/docker-desktop |
 
-> MongoDB aur Redis **optional** hain. Inke bina bhi app poora chalta hai (in-memory engine + cache mode) — demo ke liye yehi best hai.
+> Local demo ke liye MongoDB aur Redis optional hain. Production mein MongoDB required hai. Inke bina bhi app poora chalta hai (in-memory engine + cache mode) — demo ke liye yehi best hai.
 
 ---
 

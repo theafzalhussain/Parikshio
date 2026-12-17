@@ -1,17 +1,13 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+const mode = process.env.NODE_ENV || 'development';
+// The custom Express process reads settings before Next loads its env files.
+dotenv.config({ path: [`.env.${mode}.local`, '.env.local', `.env.${mode}`, '.env'] });
 
 const DEV_FALLBACK_SECRET = 'axiom-live-dev-secret-change-me';
 
 const nodeEnv = process.env.NODE_ENV ?? 'development';
 const isProduction = nodeEnv === 'production';
 const port = Number(process.env.PORT ?? 3000);
-const geminiProvider = resolveGeminiProvider();
-const DEFAULT_GEMINI_MODELS = [
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash'
-];
-const LOCATION_RESTRICTED_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 const rawSecret = (process.env.JWT_SECRET ?? '').trim();
 
@@ -129,18 +125,8 @@ function ownerEmailsFromEnv(): string[] {
 }
 
 function resolveOfflineSyncGraceMs(): number {
-  const configured = process.env.OFFLINE_SYNC_GRACE_MS;
-  // Production forces 0: client-reported submit times cannot be trusted, so a
-  // replay must still arrive before its question closes. The default is 0 in
-  // production so the server boots even when the var is unset; only an explicit
-  // non-zero value in production is a misconfiguration worth refusing.
-  const graceMs = nonNegativeInt(configured, isProduction ? 0 : 45_000);
-  if (isProduction && graceMs > 0) {
-    throw new Error(
-      'OFFLINE_SYNC_GRACE_MS must be 0 in production because client-reported submit times cannot be trusted.'
-    );
-  }
-  return isProduction ? 0 : graceMs;
+  // The server owns this deadline. Bound the extra delivery time to two minutes.
+  return Math.min(120_000, nonNegativeInt(process.env.OFFLINE_SYNC_GRACE_MS, 45_000));
 }
 
 export const config = {
@@ -167,7 +153,7 @@ export const config = {
    * the same amount, so these submissions land before results unseal.
    */
   autoSubmitGraceMs: nonNegativeInt(process.env.AUTO_SUBMIT_GRACE_MS, 2_000),
-  /** Development-only allowance for offline answer delivery after a deadline. */
+  /** Bounded server-side allowance for offline answer delivery after a deadline. */
   offlineSyncGraceMs: resolveOfflineSyncGraceMs(),
   /** Explicitly trusted proxy addresses/subnets; an empty list trusts no proxy headers. */
   trustedProxies: (process.env.TRUSTED_PROXIES ?? '')
@@ -179,10 +165,8 @@ export const config = {
    * Extra origins allowed to open a WebSocket. The UI and API share one origin,
    * so this stays empty unless you deliberately host the client elsewhere.
    */
-  allowedOrigins: (process.env.ALLOWED_ORIGINS ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean),
+  allowedOrigins: [...new Set([resolveAppBaseUrl(), ...(process.env.ALLOWED_ORIGINS ?? '').split(',')]
+    .map(value => value.trim().replace(/\/+$/, '')).filter(Boolean))],
   /** Google sign-in is enabled only when a Firebase project id is configured. */
   firebase: {
     projectId: firebaseProjectId,
@@ -242,19 +226,22 @@ export const config = {
     /** How long a faculty invite's "set your password" link works. */
     inviteTtlMs: 7 * 24 * 60 * 60 * 1000
   },
-  /** Gemini Developer API or Vertex AI configuration for all server-side AI calls. */
+  /**
+   * Gemini — AI evaluation of short / long answers.
+   * Enabled only when GEMINI_API_KEY is set; without it subjective answers fall
+   * back to answer-key matching (short) or manual review (long).
+   */
   gemini: {
-    provider: geminiProvider,
-    apiKey: (process.env.GEMINI_API_KEY ?? '').trim(),
-    projectId: (process.env.GOOGLE_CLOUD_PROJECT ?? '').trim(),
-    location: (process.env.GOOGLE_CLOUD_LOCATION ?? 'global').trim() || 'global',
+    apiKey: process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || '',
     /**
      * Tried in order. When a model is overloaded (503/429), times out or has been
      * retired (404), the grader cools it down and moves to the next one.
      */
-    models: geminiModelsFromEnv(),
+    models: listFromEnv(process.env.GEMINI_MODELS || process.env.GEMINI_MODEL, [
+      'gemini-flash-lite-latest', 'gemini-flash-latest'
+    ]).map(name => name.replace(/^models\//, '')),
     /** Reasoning depth. `low` keeps grading at a few seconds; blank disables the setting. */
-    thinkingLevel: (process.env.GEMINI_THINKING_LEVEL ?? 'low').trim(),
+    thinkingLevel: (process.env.GEMINI_THINKING_LEVEL ?? '').trim(),
     timeoutMs: positiveInt(process.env.GEMINI_TIMEOUT_MS, 30_000),
     /** Parallel AI requests (each one grades a whole batch of answers). */
     concurrency: positiveInt(process.env.AI_GRADING_CONCURRENCY, 3),
@@ -270,14 +257,7 @@ export const config = {
     /** AI_GRADING_DEBUG=true logs every Gemini call (model, status, latency) — no answer text. */
     debug: (process.env.AI_GRADING_DEBUG ?? '').trim().toLowerCase() === 'true',
     get enabled() {
-      return this.models.length > 0 && (this.provider === 'vertex'
-        ? this.projectId.length > 0 && this.location.length > 0
-        : this.apiKey.length > 0);
-    },
-    get configHint() {
-      return this.provider === 'vertex'
-        ? 'configure GOOGLE_CLOUD_PROJECT and Google ADC credentials'
-        : 'set GEMINI_API_KEY';
+      return this.apiKey.length > 0 && this.models.length > 0;
     }
   },
   /**
@@ -306,25 +286,6 @@ function listFromEnv(raw: string | undefined, fallback: string[]): string[] {
     .map((value) => value.trim())
     .filter(Boolean);
   return values.length ? values : fallback;
-}
-
-function resolveGeminiProvider(): 'developer' | 'vertex' {
-  const provider = (process.env.GEMINI_PROVIDER ?? 'developer').trim().toLowerCase();
-  if (provider !== 'developer' && provider !== 'vertex') {
-    throw new Error('GEMINI_PROVIDER must be either "developer" or "vertex".');
-  }
-  return provider;
-}
-
-function geminiModelsFromEnv(): string[] {
-  const configured = listFromEnv(process.env.GEMINI_MODELS, DEFAULT_GEMINI_MODELS);
-  const models = configured.filter((model) => model !== LOCATION_RESTRICTED_GEMINI_MODEL);
-  if (models.length !== configured.length) {
-    console.warn(
-      `[config] Skipping ${LOCATION_RESTRICTED_GEMINI_MODEL} from GEMINI_MODELS after unsupported-location errors.`
-    );
-  }
-  return models.length ? models : [...DEFAULT_GEMINI_MODELS];
 }
 
 function positiveInt(raw: string | undefined, fallback: number): number {

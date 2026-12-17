@@ -10,7 +10,7 @@ export function KeyStatusBadge({ status }: { status: KeyStatus }) {
   if (status === 'missing') {
     return (
       <Badge tone="amber">
-        <AlertTriangle className="h-3 w-3" /> key missing
+        <AlertTriangle className="h-3 w-3" /> review key
       </Badge>
     );
   }
@@ -46,7 +46,7 @@ export function answerRowLabel(type: QuestionType): string {
 
 /** What an empty answer row means for this question. */
 export function emptyAnswerHint(type: QuestionType, status: KeyStatus): string {
-  if (type === 'fill') return 'none · add the answer (fill in the blank is graded by key only)';
+  if (type === 'fill') return 'Students fill the blank · teacher reviews until an answer is approved';
   if (status === 'ai') return 'none · AI grades from the question';
   if (status === 'manual') return 'none · a teacher marks it';
   return 'none · add a model answer (AI grading is off)';

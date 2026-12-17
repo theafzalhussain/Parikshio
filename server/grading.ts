@@ -1,4 +1,5 @@
 import type { AiEvaluation, Exam, GradingStatus, Question, Response } from '../shared/types';
+import { completeLocalAnswer } from '../shared/answerKey';
 import {
   gradeAnswer,
   gradeAnswerDetailed,
@@ -83,6 +84,14 @@ const INJECTION_RE =
 
 export function looksLikeInjection(answer: string): boolean {
   return INJECTION_RE.test(answer);
+}
+
+export function localGrade(question: Question, answer: string) {
+  const keyed = gradeAnswerDetailed(question, answer);
+  if (isSubjective(question.type) && !looksLikeInjection(answer) && completeLocalAnswer(question, answer, keyed.match)) {
+    return { grade: 'correct' as const, awarded: question.points };
+  }
+  return { grade: keyed.grade, awarded: keyed.awarded };
 }
 
 export function aiGradingEnabled(): boolean {
@@ -409,7 +418,7 @@ function failResponse(response: Response, message: string, model?: string): void
   // because the AI was down.
   const question = db.questionById(response.questionId);
   if (question && response.grade === 'pending' && response.gradedBy !== 'manual') {
-    const floor = keyFloorFor(question, response);
+    const floor = Math.max(keyFloorFor(question, response), localGrade(question, response.answer).awarded);
     if (floor > 0) {
       response.grade = 'correct';
       response.awarded = floor;
@@ -576,7 +585,7 @@ export type QueueResult =
  */
 export function requestAiEvaluation(response: Response, options: { silent?: boolean } = {}): QueueResult {
   if (!aiGradingEnabled()) {
-    return { ok: false, status: 503, error: `AI grading is not configured on this server (${config.gemini.configHint}).` };
+    return { ok: false, status: 503, error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' };
   }
   const question = db.questionById(response.questionId);
   if (!question) return { ok: false, status: 404, error: 'The question for this response no longer exists' };
@@ -587,6 +596,7 @@ export function requestAiEvaluation(response: Response, options: { silent?: bool
       error: 'AI evaluation is for short and long answers. MCQ, True/False and Fill in the blank are graded by the answer key.'
     };
   }
+  if (response.lateReview) return { ok: false, status: 409, error: 'Review this delayed answer manually.' };
   if (!response.answer.trim()) return { ok: false, status: 400, error: 'This response is empty — there is nothing to evaluate' };
   if (queued.has(response.id) || running.has(response.id)) return { ok: true, queued: false, response };
 
@@ -630,7 +640,7 @@ export function regradeQuestion(question: Question): { changed: number; examIds:
   let changed = 0;
 
   for (const response of db.responsesByQuestion(question.id)) {
-    if (response.gradedBy === 'manual') continue;
+    if (response.lateReview || response.gradedBy === 'manual') continue;
     const before = { grade: response.grade, awarded: response.awarded };
 
     let grade: Response['grade'];
@@ -638,7 +648,8 @@ export function regradeQuestion(question: Question): { changed: number; examIds:
     let gradedBy: Response['gradedBy'];
 
     if (isSubjective(question.type)) {
-      const floor = keyFloorFor(question, response);
+      const floor = Math.max(keyFloorFor(question, response),
+        response.ai?.status === 'done' ? 0 : localGrade(question, response.answer).awarded);
       const aiScore = response.ai?.status === 'done' && response.gradedBy === 'ai' ? (response.ai.score ?? 0) : null;
       if (aiScore === null && floor <= 0) {
         // Nothing can settle it right now; the AI queue or a teacher will.
@@ -689,7 +700,7 @@ export function queueExamAiEvaluations(exam: Exam, scope: BulkScope): { queued: 
   for (const response of db.responsesByExam(exam.id)) {
     const question = db.questionById(response.questionId);
     if (!question || !isSubjective(question.type) || !response.answer.trim()) continue;
-    if (response.gradedBy === 'manual') continue;
+    if (response.lateReview || response.gradedBy === 'manual') continue;
     if (queued.has(response.id) || running.has(response.id)) {
       skipped++;
       continue;

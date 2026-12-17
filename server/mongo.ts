@@ -1,5 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
-import { config } from './config';
+import { config, isProd } from './config';
+import type { RequestHandler } from 'express';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { store, type ContactMessage, type ContactStatus, type OwnerCredential, type OwnerSession } from './store';
 import { hydrateAudit, setAuditSink, type AuditEntry } from './security';
 
@@ -39,13 +41,16 @@ const Models = {
 let ready = false;
 
 export function mongoReady(): boolean {
-  return ready;
+  return ready && mongoose.connection.readyState === 1;
 }
 
 export async function initMongo(): Promise<boolean> {
-  if (!config.mongoUri) return false;
+  if (!config.mongoUri) {
+    if (isProd) throw new Error('MONGODB_URI is required for production. Refusing temporary storage.');
+    return false;
+  }
   try {
-    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 3000 });
+    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 10000, writeConcern: { w: "majority", j: true, wtimeoutMS: 8000 } });
     ready = true;
     const [users, questions, exams, responses, attempts, papers, passwordResets, auditLogs, ownerSessions, ownerCredentials] = await Promise.all([
       Models.users.find().lean(),
@@ -92,25 +97,82 @@ export async function initMongo(): Promise<boolean> {
     sessions.filter((s) => s.expiresAt <= now || s.revokedAt).forEach((s) => unpersist('ownerSessions', s.id));
     return true;
   } catch (err) {
-    console.warn('[mongo] unavailable — falling back to ephemeral engine:', (err as Error).message);
     ready = false;
-    return false;
+    await mongoose.disconnect().catch(() => undefined);
+    throw new Error('MongoDB connection or hydration failed. Check MONGODB_URI and database access.');
   }
 }
 
-/**
- * Write-through mirror (fire and forget — never blocks a live exam).
- * A field that is `undefined` is removed from the stored document: `$set`
- * alone would leave the old value in MongoDB, and it would come back on the
- * next boot (e.g. a paper still pointing at a deleted session).
- */
+// Serialize each document independently. A deletion cannot overtake a pending upsert.
+const writes = new Map<string, Promise<void>>();
+const failed = new Set<string>();
+const tracked = new AsyncLocalStorage<Promise<void>[]>();
+export function storageReady(): boolean {
+  return !config.mongoUri ? !isProd : mongoReady() && failed.size === 0;
+}
+
+function enqueue(key: string, write: () => Promise<unknown>): void {
+  const previous = writes.get(key) ?? Promise.resolve();
+  const operation = previous.then(async () => {
+    let wait = 500;
+    for (;;) {
+      try {
+        await write();
+        failed.delete(key);
+        return;
+      } catch {
+        if (!failed.has(key)) console.error('[mongo] write failed, pausing API until recovery');
+        failed.add(key);
+        await new Promise(resolve => setTimeout(resolve, wait));
+        wait = Math.min(15000, wait * 2);
+      }
+    }
+  });
+  writes.set(key, operation);
+  tracked.getStore()?.push(operation);
+  void operation.then(() => { if (writes.get(key) === operation) writes.delete(key); });
+}
+
+export async function drainWrites(): Promise<void> {
+  await Promise.all([...writes.values()]);
+}
+
+// Wait only for writes initiated by this request. A timed-out receipt stays in
+// the student's outbox. A repeat of that answer must wait for the original write.
+export const storageGuard: RequestHandler = (req, res, next) => {
+  if (!config.mongoUri && !isProd) return next();
+  const unavailable = () => res.status(503).json({ error: 'Database unavailable. Retry shortly.', code: 'storage/unavailable' });
+  if (!storageReady()) { unavailable(); return; }
+  const pending: Promise<void>[] = [];
+  const send = res.json.bind(res);
+  res.json = body => {
+    const answer = req.path === '/student/answers';
+    if (answer && body?.code === 'duplicate') pending.push(...writes.values());
+    if (!pending.length) return send(body);
+    let done = false;
+    const timeout = setTimeout(() => {
+      done = true;
+      if (!res.destroyed) sendAfterFailure();
+    }, 12000);
+    function sendAfterFailure() {
+      res.status(503);
+      send({ error: 'Storage confirmation delayed. Retry shortly.', code: 'storage/pending' });
+    }
+    void Promise.all(pending.splice(0)).then(() => {
+      clearTimeout(timeout);
+      if (!done && !res.destroyed) send(body);
+    });
+    return res;
+  };
+  res.on('close', () => { pending.length = 0; });
+  tracked.run(pending, next);
+};
+
 export function persist(collection: keyof typeof Models, doc: { id: string } & Record<string, unknown>): void {
   if (!ready) return;
-  const { id, update } = toUpdate(doc);
+  const { id, update } = toUpdate(structuredClone(doc));
   if (!update) return;
-  Models[collection]
-    .updateOne({ _id: id }, update, { upsert: true })
-    .catch((err: Error) => console.warn('[mongo] persist failed', err.message));
+  enqueue(collection + ':' + id, () => Models[collection].updateOne({ _id: id }, update, { upsert: true }).exec());
 }
 
 function toUpdate(doc: { id: string } & Record<string, unknown>): { id: string; update: Record<string, unknown> | null } {
@@ -129,7 +191,7 @@ function toUpdate(doc: { id: string } & Record<string, unknown>): { id: string; 
 
 export function unpersist(collection: keyof typeof Models, id: string): void {
   if (!ready) return;
-  Models[collection].deleteOne({ _id: id }).catch(() => undefined);
+  enqueue(collection + ':' + id, () => Models[collection].deleteOne({ _id: id }).exec());
 }
 
 // ── Contact messages for the owner console ────────────────────

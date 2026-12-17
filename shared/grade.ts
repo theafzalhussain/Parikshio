@@ -181,7 +181,7 @@ export function substanceCap(q: SubstanceInput & { minAnswerWords?: number }, an
  * every screen, so a row can never say "ready" and "no key" at the same time.
  * - `ready`   → has its answer key / model answer
  * - `missing` → nothing can grade it until a key is added (MCQ / True-False /
- *               Fill in the blank always; Short when AI grading is off)
+ *               Short when AI grading is off)
  * - `ai`      → no model answer, but the AI evaluator marks it from the question
  * - `manual`  → Long answer with no model answer and AI off: a teacher marks it
  */
@@ -193,7 +193,7 @@ export function answerKeyStatus(
 ): KeyStatus {
   if (q.type === 'mcq' || q.type === 'truefalse') return q.correctOptionIndex === null ? 'missing' : 'ready';
   if (q.acceptedAnswers.length > 0) return 'ready';
-  if (q.type === 'fill') return 'missing';
+  if (q.type === 'fill') return 'manual';
   if (aiEnabled) return 'ai';
   return q.type === 'short' ? 'missing' : 'manual';
 }
@@ -321,7 +321,7 @@ export function gradeAnswerDetailed(question: Question, answer: string): KeyedGr
 
   // Without a key there is nothing to compare against — marking every answer
   // wrong would be worse than asking for a human (or AI) judgement.
-  if (isSubjective(question.type) && question.acceptedAnswers.length === 0) {
+  if (!question.acceptedAnswers.some(a => a.trim())) {
     return { grade: 'pending', awarded: 0, via: 'no-key', match: EMPTY_MATCH };
   }
 
@@ -359,7 +359,7 @@ export function gradeAnswerDetailed(question: Question, answer: string): KeyedGr
   const givenWords = loose(given);
   const givenText = ` ${givenWords.join(' ')} `;
   const contains =
-    !exact &&
+    !exact && !/\b(?:not|never|isn't|wrong)\b|नहीं/i.test(given) &&
     accepted.some((a) => {
       const key = loose(a).join(' ');
       if (key.length < 3) return false;
@@ -370,7 +370,7 @@ export function gradeAnswerDetailed(question: Question, answer: string): KeyedGr
     !exact &&
     !contains &&
     accepted.some((a) => {
-      if (Math.abs(a.length - given.length) > 2) return false;
+      if (/\d/.test(a + given) || Math.abs(a.length - given.length) > 2) return false;
       const dist = editDistance(a, given);
       return dist <= (a.length > 4 ? 1 : 0);
     });

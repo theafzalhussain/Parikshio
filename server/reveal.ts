@@ -50,7 +50,7 @@ function keyAnswers(q: Question): string[] {
 
 /** Written questions with no key get an AI model answer (when AI is configured). */
 function wantsModelAnswer(q: Question): boolean {
-  return !objective(q) && keyAnswers(q).length === 0 && config.gemini.enabled;
+  return (q.type === 'short' || q.type === 'long') && keyAnswers(q).length === 0 && config.gemini.enabled;
 }
 
 // ── per-question kit (cached on the question) ─────────────────
@@ -358,7 +358,7 @@ export function buildReveals(exam: Exam, studentId: string, questionIds: string[
 
     const kit = kitOf(q);
     const keys = keyAnswers(q);
-    const model = keys.length ? null : kit?.modelAnswer ?? null;
+    const model = keys.length || q.type === 'fill' ? null : kit?.modelAnswer ?? null;
     const answerSource: AnswerReveal['answerSource'] = objective(q) || keys.length ? 'key' : model ? 'ai' : 'none';
     const feedback = aiFeedback(mine);
     const explanation = q.explanation?.trim() || undefined;

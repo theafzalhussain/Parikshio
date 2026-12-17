@@ -39,6 +39,7 @@ import {
   requestAiEvaluation,
   type BulkScope
 } from './grading';
+import { needsKey, recoverKeys } from './keyRecovery';
 import { GeminiError } from './gemini';
 import { generateQuestionPaper } from './paperGenerator';
 import { accuracyTrend, buildInsights } from './insights';
@@ -1055,13 +1056,9 @@ function validateQuestion(input: Partial<QuestionInput>, options: { allowMissing
 
   if (['fill', 'short', 'long'].includes(input.type)) {
     const accepted = (input.acceptedAnswers ?? []).filter((a) => String(a).trim());
-    // Fill-in-the-blank is always key-graded. Short answers can be scored by the
-    // AI evaluator without a key, but need one when AI is off (or nothing would
-    // ever grade them automatically).
-    if (input.type === 'fill' && accepted.length === 0 && !allowMissingKey)
-      return 'Add at least one accepted answer for auto-grading';
+    // Unkeyed blanks wait for a teacher or an approved key.
     if (input.type === 'short' && accepted.length === 0 && !aiGradingEnabled() && !allowMissingKey)
-      return 'Add at least one accepted answer (or configure AI grading)';
+      return 'Add at least one accepted answer (or enable AI grading with GEMINI_API_KEY)';
     if (accepted.length > MAX_ACCEPTED) return `At most ${MAX_ACCEPTED} accepted answers`;
     if (accepted.some((a) => String(a).length > MAX_ANSWER_CHARS))
       return `Each accepted answer must be under ${MAX_ANSWER_CHARS} characters`;
@@ -1186,6 +1183,10 @@ function keySignature(q: Question): string {
 api.patch('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequest, res) => {
   const question = myQuestion(req, req.params.id);
   if (!question) return res.status(404).json({ error: 'Question not found' });
+  if (req.body?.onlyIfUnkeyed === true && (!needsKey(question) ||
+    req.body.expectedPrompt !== question.prompt || req.body.expectedType !== question.type ||
+    JSON.stringify(req.body.expectedOptions) !== JSON.stringify(question.options)))
+    return res.status(409).json({error:'Question or key changed. Refresh to review it again.'});
   // Merge first, then validate *and write* the same object — otherwise a partial
   // body such as `{points: 5}` validates against the merged question but writes
   // `undefined` over the prompt, options and answer key.
@@ -1194,6 +1195,7 @@ api.patch('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequ
   const error = validateQuestion(merged, keyRule);
   if (error) return res.status(400).json({ error });
   const before = keySignature(question);
+  if (question.points !== Number(merged.points)) question.marksSource = 'teacher';
   Object.assign(question, questionFieldsFrom(merged, keyRule));
   persist('questions', asPersistable(question));
   // Answers recorded before this edit were marked against the old key. Nothing
@@ -1294,7 +1296,8 @@ api.post('/questions/bulk-update', authenticate, requireRole('admin'), (req: Aut
       continue;
     }
     const before = keySignature(question);
-    Object.assign(question, questionFieldsFrom(merged, keyRule));
+    if (question.points !== Number(merged.points)) question.marksSource = 'teacher';
+  Object.assign(question, questionFieldsFrom(merged, keyRule));
     persist('questions', asPersistable(question));
     // A bulk change of marks changes what every recorded answer is worth, so
     // the answers already given are re-marked against the new value.
@@ -1391,6 +1394,7 @@ function importPaper(args: ImportArgs):
       createdAt: Date.now(),
       sourcePaperId: paperId,
       sourcePaperName: paperName,
+      marksSource: q.marksSource,
       sourceIndex: q.number || index + 1
     };
   });
@@ -1437,7 +1441,7 @@ api.post(
         const message =
           (err as { code?: string }).code === 'LIMIT_FILE_SIZE'
             ? 'File is larger than 20 MB. Split the paper into smaller files.'
-            : 'Upload failed. Try again with a PDF, PPTX, DOCX, image or text file.';
+            : 'Upload failed. Try again with a PDF, DOCX, PPTX, image or text file.';
         return res.status(413).json({ error: message });
       }
       next();
@@ -1449,7 +1453,7 @@ api.post(
     const kind = kindForFile(file.originalname, file.mimetype);
     if (!kind) {
       return res.status(415).json({
-        error: 'Unsupported file. Upload a PDF, PPTX, DOCX, image (PNG/JPG) or plain text file.'
+        error: 'Unsupported file. Upload a PDF, DOCX, PPTX, image (PNG/JPG) or plain text file.'
       });
     }
 
@@ -1597,6 +1601,26 @@ const paperGenLimiter = createRateLimiter({
   message: 'Too many papers generated in a short time — wait a few minutes and try again.'
 });
 
+const keyLimiter = createRateLimiter({
+  name:'review-keys', windowMs: 60_000, max: 12,
+  keyFor: req => (req as AuthedRequest).user?.id ?? clientIp(req),
+  message:'Please wait a minute before reviewing more answers.'
+});
+api.post('/questions/recover-keys', authenticate, requireRole('admin'), keyLimiter,
+  asyncRoute(async (req: AuthedRequest,res) => {
+    const ids = req.body?.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 12 || new Set(ids).size !== ids.length)
+      return res.status(400).json({error:'Select between 1 and 12 different questions.'});
+    const rows = ids.map(id => myQuestion(req,id));
+    if (rows.some(q => !q)) return res.status(404).json({error:'Question not found.'});
+    const eligible = (rows as Question[]).filter(needsKey);
+    try {
+      return res.json(await recoverKeys(eligible, store.papers.filter(p=>isMine(req,p.uploadedBy))));
+    } catch (err) {
+      return res.status(geminiFailureStatus(err)).json({error:err instanceof GeminiError ? err.message : 'Unable to prepare answers. Try again or use Edit.'});
+    }
+  }));
+
 const GENERATED_SAVE_LIMIT = 100;
 
 function geminiFailureStatus(err: unknown): number {
@@ -1615,7 +1639,7 @@ api.post(
   paperGenLimiter,
   asyncRoute(async (req: AuthedRequest, res) => {
     if (!config.gemini.enabled) {
-      return res.status(503).json({ error: `The AI generator is not configured on this server (${config.gemini.configHint}).` });
+      return res.status(503).json({ error: 'The AI generator is not configured on this server (set GEMINI_API_KEY).' });
     }
     const parsed = parseGenRequest(req.body);
     if ('error' in parsed) return res.status(400).json({ error: parsed.error });
@@ -2185,7 +2209,7 @@ api.post(
   aiActionLimiter,
   asyncRoute(async (req: AuthedRequest, res) => {
     if (!aiGradingEnabled()) {
-      return res.status(503).json({ error: `AI grading is not configured on this server (${config.gemini.configHint}).` });
+      return res.status(503).json({ error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' });
     }
     const answer = String(req.body?.answer ?? '');
     if (!answer.trim()) return res.status(400).json({ error: 'Provide a student answer to evaluate' });
@@ -2262,7 +2286,7 @@ api.post('/exams/:id/ai-grade', authenticate, requireRole('admin'), aiBulkLimite
   const exam = myExam(req);
   if (!exam) return res.status(404).json({ error: 'Exam not found' });
   if (!aiGradingEnabled()) {
-    return res.status(503).json({ error: `AI grading is not configured on this server (${config.gemini.configHint}).` });
+    return res.status(503).json({ error: 'AI grading is not configured on this server (set GEMINI_API_KEY).' });
   }
   const scope: BulkScope = req.body?.scope === 'all' ? 'all' : 'pending';
   const result = queueExamAiEvaluations(exam, scope);
@@ -2453,6 +2477,7 @@ api.post('/student/answers', authenticate, requireRole('student'), asyncRoute(as
     questionId: String(questionId),
     answer: String(answer ?? ''),
     offline: offline === true,
+    pushedAt: req.body?.pushedAt,
     // The device ran out of time and sent what the student had written. It only
     // widens the deadline grace — the answer is graded exactly like any other.
     auto: auto === true

@@ -68,8 +68,8 @@ export function OfflineQueuePanel({ outbox, className }: { outbox: OutboxSnapsho
               {volatile
                 ? 'This browser blocks local storage, so answers can only be held in memory — do not reload the page while you are offline.'
                 : pending.length > 0
-                  ? 'They are stored on this device and will be submitted automatically the moment the connection comes back. You can keep answering.'
-                  : 'Keep answering — every submission is saved here first and sent automatically once you reconnect.'}
+                  ? 'Saved locally. Reconnect promptly so the server can accept your answers before the delivery window closes.'
+                  : 'Answers are saved here and sent on reconnect. Late delivery may require review or be rejected.'}
             </p>
           </div>
         </div>

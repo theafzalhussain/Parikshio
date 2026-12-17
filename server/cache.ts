@@ -30,6 +30,12 @@ class CacheLayer {
       client.on('error', () => {
         /* handled below */
       });
+      client.on('end', () => {
+        if (this.client !== client) return;
+        this.client = null;
+        this.status = 'memory-fallback';
+        setTimeout(() => void this.init(), 30_000).unref();
+      });
       await client.connect();
       await client.ping();
       this.client = client;
@@ -37,6 +43,7 @@ class CacheLayer {
     } catch {
       this.client = null;
       this.status = 'memory-fallback';
+      setTimeout(() => void this.init(), 30_000).unref();
     }
   }
 

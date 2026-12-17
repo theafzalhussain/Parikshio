@@ -30,7 +30,15 @@ function originOf(value) {
     return '';
   }
 }
-const apiOrigin = originOf((process.env.NEXT_PUBLIC_API_URL ?? '').trim());
+const rawApi = (process.env.NEXT_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
+const apiOrigin = originOf(rawApi);
+if (process.env.VERCEL === '1' && !apiOrigin) {
+  throw new Error('Set NEXT_PUBLIC_API_URL to the Render HTTPS origin in Vercel, then rebuild.');
+}
+if (rawApi && (apiOrigin !== rawApi || !/^https?:/.test(rawApi) ||
+  (process.env.NODE_ENV === 'production' && !rawApi.startsWith('https://')))) {
+  throw new Error('NEXT_PUBLIC_API_URL must be an origin only, with HTTPS in production. Remove /api and paths.');
+}
 const apiSocket = apiOrigin ? apiOrigin.replace(/^http/, 'ws') : '';
 const firebaseAuthDomain = (process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN ?? '').trim();
 const firebaseFrame = firebaseAuthDomain ? `https://${firebaseAuthDomain}` : '';

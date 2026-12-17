@@ -51,6 +51,7 @@ export interface Question {
   sourcePaperId?: string;
   sourcePaperName?: string;
   sourceIndex?: number;
+  marksSource?: 'question' | 'subparts' | 'instructions' | 'section' | 'default' | 'teacher';
   /**
    * Machine translations shown to students on request, cached per language.
    * Each one remembers a hash of the text it was made from, so editing the
@@ -139,11 +140,11 @@ export interface StudentTranslation {
 
 export type QuestionInput = Omit<
   Question,
-  'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'translations' | 'revealKit'
+  'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'marksSource' | 'translations' | 'revealKit'
 >;
 
-/** An uploaded question paper (PDF / PPTX / DOCX / image / pasted text), or one written by the AI generator. */
-export type PaperKind = 'pdf' | 'pptx' | 'docx' | 'image' | 'text' | 'ai';
+/** An uploaded question paper (PDF / DOCX / image / pasted text), or one written by the AI generator. */
+export type PaperKind = 'pptx' | 'pdf' | 'docx' | 'image' | 'text' | 'ai';
 
 export interface Paper {
   id: string;
@@ -450,6 +451,7 @@ export interface Response {
    * `syncedAt` is the moment the server actually received it.
    */
   offline?: boolean;
+  lateReview?: boolean;
   syncedAt?: number;
   /**
    * The device submitted this by itself when the question's timer ran out — the
