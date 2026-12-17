@@ -4,8 +4,7 @@ import './globals.css';
 import { AuthProvider } from '@/lib/auth';
 import { ToastProvider } from '@/components/ui/Toast';
 import { BrandDefs } from '@/components/Logo';
-import { JsonLd } from '@/components/seo/JsonLd';
-import { SEO_KEYWORDS, SEO_TITLE, softwareJsonLd } from '@/lib/seo';
+import { SEO_KEYWORDS, SEO_TITLE } from '@/lib/seo';
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site';
 import { API_ORIGIN_FOR_HINTS } from '@/lib/api';
 
@@ -47,7 +46,6 @@ export const metadata: Metadata = {
   authors: [{ name: SITE_NAME, url: SITE_URL }],
   creator: SITE_NAME,
   publisher: SITE_NAME,
-  alternates: { canonical: '/' },
   openGraph: {
     title: SEO_TITLE,
     description: SITE_DESCRIPTION,
@@ -82,7 +80,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* The API lives on its own host: open the connection (DNS + TLS) while the page loads. */}
         {API_ORIGIN_FOR_HINTS && <link rel="preconnect" href={API_ORIGIN_FOR_HINTS} crossOrigin="anonymous" />}
         {API_ORIGIN_FOR_HINTS && <link rel="dns-prefetch" href={API_ORIGIN_FOR_HINTS} />}
-        <JsonLd data={softwareJsonLd()} />
       </head>
       <body className="min-h-screen bg-ink-950 font-sans antialiased">
         {/* Shared SVG gradients for the logo and seal, defined once per page. */}

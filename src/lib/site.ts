@@ -7,14 +7,14 @@
 export const SITE_NAME = 'Parikshio';
 export const SITE_TAGLINE = 'Free online exams for schools, colleges and institutes';
 export const SITE_DESCRIPTION =
-  'Parikshio is free online exam software for schools, colleges, universities and coaching institutes. Conduct live or self-paced tests with a server-synced timer, auto-grading, OCR paper upload and a live leaderboard — nothing to install.';
+  'Run live quizzes and self-paced tests for schools, colleges and coaching institutes. Import PDF papers, check answer keys and grade responses online with Parikshio.';
 
 /**
  * Canonical public origin. The live site answers on www (the bare domain
  * redirects there), so links, canonical URLs and the sitemap use it directly.
  * Override with NEXT_PUBLIC_SITE_URL on a different domain.
  */
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? 'https://www.parikshio.tech').trim().replace(/\/+$/, '');
+export const SITE_URL = new URL(process.env.NEXT_PUBLIC_SITE_URL?.trim() || 'https://www.parikshio.tech').origin.replace(/^https?:\/\/(www\.)?parikshio\.tech$/, 'https://www.parikshio.tech');
 /** The domain as people type it, for display: "parikshio.tech". */
 export const SITE_DOMAIN = SITE_URL.replace(/^https?:\/\//, '').replace(/^www\./, '');
 

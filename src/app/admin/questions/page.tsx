@@ -388,7 +388,8 @@ export default function QuestionBankPage() {
                           <Badge tone="sky">from paper</Badge>
                         </Link>
                       )}
-                      {answerKeyStatus(q, aiOn) !== 'ready' && <KeyStatusBadge status={answerKeyStatus(q, aiOn)} />}
+                      {q.keyReview?.status==='auto' && <span className="text-xs font-semibold text-emerald-300">{q.keyReview.source==='paper'?'Paper key':'AI checked'}</span>}
+                          {answerKeyStatus(q, aiOn) !== 'ready' && <KeyStatusBadge status={answerKeyStatus(q, aiOn)} />}
                     </div>
                     <p className="break-words text-[14.5px] leading-relaxed text-white/85">{q.prompt}</p>
 

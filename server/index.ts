@@ -1,3 +1,4 @@
+import { resumeKeyQueue } from './keyQueue';
 import http from 'node:http';
 import { refreshModels } from './gemini';
 import express from 'express';
@@ -70,6 +71,7 @@ async function main() {
   startAttemptSweeper();
   // Evaluations interrupted by a restart pick up where they left off.
   resumeAiQueue();
+  void resumeKeyQueue();
 
   // An API-only host (config.apiOnly) never loads the Next.js page server:
   // its boot time and memory go to the API instead.

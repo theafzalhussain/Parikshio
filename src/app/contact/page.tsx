@@ -1,3 +1,4 @@
+import { pageMeta } from '@/lib/seo';
 import type { Metadata } from 'next';
 import { Building2, Mail, Timer } from 'lucide-react';
 import { Suspense } from 'react';
@@ -6,12 +7,7 @@ import { MailLink } from '@/components/site/MailLink';
 import { PublicPage } from '@/components/site/PublicPage';
 import { SocialLinks } from '@/components/site/SocialIcons';
 
-export const metadata: Metadata = {
-  title: 'Contact & feedback',
-  description:
-    'Questions, feedback or a problem during an exam? Students, faculty and institutes can write to the Parikshio team.',
-  alternates: { canonical: '/contact' }
-};
+export const metadata: Metadata = pageMeta('/contact', 'Contact & feedback', 'Questions, feedback or a problem during an exam? Students, faculty and institutes can write to the Parikshio team.');
 
 function InfoCard({
   icon: Icon,

@@ -1,14 +1,11 @@
+import { pageMeta } from '@/lib/seo';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LegalPage, type LegalSection } from '@/components/site/LegalPage';
 import { MailLink } from '@/components/site/MailLink';
 import { SITE_DOMAIN } from '@/lib/site';
 
-export const metadata: Metadata = {
-  title: 'Terms of use',
-  description: 'The rules for using Parikshio as a student, a member of faculty or an institute.',
-  alternates: { canonical: '/terms' }
-};
+export const metadata: Metadata = pageMeta('/terms', 'Terms of use', 'The rules for using Parikshio as a student, a member of faculty or an institute.');
 
 const mail = <MailLink />;
 

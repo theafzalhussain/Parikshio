@@ -23,7 +23,16 @@ export interface PublicUser {
   studentCode?: string;
 }
 
+export interface KeyReviewState {
+  status: 'queued' | 'auto' | 'verified' | 'check' | 'failed';
+  mode: 'smart' | 'suggest';
+  answer?: string;
+  reason?: string;
+  source?: 'Gemini' | 'paper';
+}
 export interface Question {
+  keyReview?: KeyReviewState;
+  keyConflict?: boolean;
   id: string;
   type: QuestionType;
   prompt: string;
@@ -140,7 +149,7 @@ export interface StudentTranslation {
 
 export type QuestionInput = Omit<
   Question,
-  'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'marksSource' | 'translations' | 'revealKit'
+  'id' | 'createdBy' | 'createdAt' | 'sourcePaperId' | 'sourcePaperName' | 'sourceIndex' | 'marksSource' | 'keyReview' | 'keyConflict' | 'translations' | 'revealKit'
 >;
 
 /** An uploaded question paper (PDF / DOCX / image / pasted text), or one written by the AI generator. */

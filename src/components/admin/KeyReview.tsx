@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
 import type { Question } from '@shared/types';
 import { api } from '@/lib/api';
@@ -8,7 +8,7 @@ import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { useToast } from '../ui/Toast';
 
-interface Draft { id:string; answer:string; reason:string; source:string }
+type Draft = Question["keyReview"];
 interface Row { q:Question; draft?:Draft; answer:string; selected:boolean }
 
 export function KeyReview({questions, reload, ai}:{
@@ -18,33 +18,45 @@ export function KeyReview({questions, reload, ai}:{
   const [rows,setRows] = useState<Row[]>([]);
   const [working,setWorking] = useState(false);
   const [saving,setSaving] = useState(false);
-  const [offset,setOffset] = useState(0);
+
   const [message,setMessage] = useState('');
   const missing = questions.filter(q => q.type === 'fill' ? !q.acceptedAnswers.length :
     (q.type === 'mcq' || q.type === 'truefalse') && q.correctOptionIndex == null);
-  if (!missing.length && !rows.length) return null;
-  const start = offset < missing.length ? offset : 0;
-  const batch = missing.slice(start,start+12);
+  const auto=questions.filter(q=>q.keyReview?.status==='auto');
+  const pending=missing.filter(q=>q.keyReview?.status==='queued');
+  const ready=missing.filter(q=>q.keyReview?.status==='verified');
+  const failed=missing.filter(q=>q.keyReview?.status==='failed');
+  const check=missing.filter(q=>!['queued','verified'].includes(q.keyReview?.status??''));
+  const total=auto.length+missing.length;
+  useEffect(()=>{
+    if(!pending.length) return;
+    const timer=window.setInterval(()=>void reload(),3500);
+    return ()=>window.clearInterval(timer);
+  },[pending.length,reload]);
+  if(!total && !rows.length) return null;
   const chosen = rows.filter(r=>r.selected && r.answer.trim());
   function update(id:string, changes:Partial<Row>) {
     setRows(prev=>prev.map(r=>r.q.id===id ? {...r,...changes} : r));
   }
-  async function review() {
-    setWorking(true);
+  function review(items:Question[]) {
     setMessage('');
-    let drafts:Draft[] = [];
+    setRows(items.map(q=>({q,draft:q.keyReview,answer:q.keyReview?.answer??'',selected:false})));
+  }
+  async function run(action:string, items:Question[]) {
+    if(action==='undo' && !window.confirm('Remove '+items.length+' automatic keys in this view? Their automatic scores will return to pending. Teacher scores stay unchanged.')) return;
+    setWorking(true);
+    let count=0;
     try {
-      const result = await api<{drafts:Draft[];warning?:string}>('/questions/recover-keys',{
-        method:'POST',body:{ids:batch.map(q=>q.id)}
-      });
-      drafts = result.drafts;
-      setMessage(result.warning || '');
-    } catch(e) { setMessage((e as Error).message + ' You can enter the correct answers below.'); }
-    setRows(batch.map(q=>{
-      const draft = drafts.find(d=>d.id===q.id);
-      return {q,draft,answer:draft?.answer ?? '',selected:false};
-    }));
-    setWorking(false);
+      for(let i=0;i<items.length;i+=500){
+        const batch=items.slice(i,i+500);
+        const result=await api<{count:number}>('/questions/key-review',{method:'POST',body:{
+          action,ids:batch.map(q=>q.id),expected:Object.fromEntries(batch.map(q=>[q.id,q.keyReview?.answer]))
+        }});
+        count+=result.count;
+      }
+      push({kind:'success',title:count+' keys '+(action==='undo'?'removed':action==='approve'?'approved':'queued')});
+    } catch(e){push({kind:'error',title:'Review update failed',body:(e as Error).message});}
+    finally {await reload();setWorking(false);}
   }
   async function apply() {
     setSaving(true);
@@ -65,17 +77,26 @@ export function KeyReview({questions, reload, ai}:{
     if (saved.size) push({kind:'success',title:'Saved '+saved.size+' answer keys',body:'Existing responses were checked again. Teacher scores are preserved.'});
     setRows(failure ? rows.filter(r=>!saved.has(r.q.id)) : []);
     setMessage(failure);
-    setOffset(0);
+
   }
   return <>
     <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold-300/25 bg-gold-300/5 p-4">
       <div className="min-w-0 flex-1 basis-60">
-        <h3 className="text-sm font-semibold text-gold-200">Answer review · {missing.length} unkeyed</h3>
-        <p className="mt-1 text-xs leading-5 text-white/65">Check saved paper text{ai ? ' and send unresolved questions to Gemini for suggestions' : ''}. Blanks can be marked manually. Only approved answers are saved.</p>
+        <h3 className="text-sm font-semibold text-gold-200">Answer keys · current view</h3>
+        <p role="status" className="mt-1 text-xs leading-5 text-white/75">{auto.length} automatic · {ready.length} ready to approve · {check.length} need review · {pending.length} processing</p>
+        {pending.length>0 && <progress aria-label="Key review progress" className="mt-2 h-1.5 w-full accent-amber-300" max={total} value={total-pending.length}/>}
+        <p className="mt-1 text-xs leading-5 text-white/60">{pending.length?'Review continues on the server. You can leave this page.':ai?'Smart review saves matching Gemini answers after two checks. Confirm uncertain answers yourself.':'Check original paper keys or enter answers manually. AI suggestions require Gemini.'} Key changes regrade submissions and preserve teacher scores.</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {missing.length>12 && <Button variant="ghost" size="sm" disabled={working} onClick={()=>setOffset(start+12>=missing.length?0:start+12)}>Next batch</Button>}
-        <Button variant="secondary" size="sm" loading={working} onClick={review}><Sparkles className="h-4 w-4"/>Review keys{missing.length>12?' · '+(start+1)+'–'+(start+batch.length):''}</Button>
+        {!!check.length && !pending.length && <>
+          <Button variant="gold" size="sm" disabled={working} onClick={()=>run('smart',check)}><Sparkles className="h-4 w-4"/>AI review all ({check.length})</Button>
+          <Button variant="secondary" size="sm" disabled={working} onClick={()=>run('suggest',check)}>Suggest only</Button>
+          {!!failed.length && <Button size="sm" variant="outline" disabled={working} onClick={()=>run('retry',failed)}>Retry failed ({failed.length})</Button>}
+        </>}
+        {!!ready.length && <Button size="sm" variant="primary" disabled={working} onClick={()=>run('approve',ready)}>Approve all verified ({ready.length})</Button>}
+        {!!check.length && <Button size="sm" variant="secondary" disabled={working} onClick={()=>review(check)}>Review doubtful ({check.length})</Button>}
+        {!!ready.length && <Button size="sm" variant="outline" disabled={working} onClick={()=>review(ready)}>View suggestions</Button>}
+        {!!auto.length && !pending.length && <Button size="sm" variant="ghost" disabled={working} onClick={()=>run('undo',auto)}>Undo automatic ({auto.length})</Button>}
       </div>
     </section>
     <Modal open={!!rows.length} onClose={()=>{if (!saving) setRows([])}} title="Review answer keys"

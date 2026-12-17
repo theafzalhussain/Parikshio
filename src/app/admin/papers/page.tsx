@@ -62,6 +62,7 @@ export default function PapersPage() {
   const [preview, setPreview] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('');
+  const [reviewMode,setReviewMode]=useState('smart');
   const [pastedText, setPastedText] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<number | null>(null);
@@ -99,6 +100,7 @@ export default function PapersPage() {
     setPreview(null);
     const body = new FormData();
     body.append('file', file);
+    body.append('reviewMode',reviewMode);
     if (name.trim()) body.append('name', name.trim());
     if (subject.trim()) body.append('subject', subject.trim());
     try {
@@ -135,7 +137,7 @@ export default function PapersPage() {
     try {
       const res = await api<UploadResult>('/papers/text', {
         method: 'POST',
-        body: { name: name.trim() || undefined, subject: subject.trim() || undefined, text: pastedText }
+        body: { reviewMode, name: name.trim() || undefined, subject: subject.trim() || undefined, text: pastedText }
       });
       push({
         kind: 'success',
@@ -186,6 +188,17 @@ export default function PapersPage() {
         <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr] [&>*]:min-w-0">
           {/* uploader */}
           <Panel className="overflow-hidden">
+            <div className="border-b border-white/10 p-4">
+              <label className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">Answer keys
+                <select disabled={busy} className="max-w-full rounded-lg border border-white/15 bg-ink-950 p-2 text-sm" value={reviewMode} onChange={e=>setReviewMode(e.target.value)}>
+                  <option value="smart">Smart automatic</option>
+                  <option value="suggest">Review before saving</option>
+                  <option value="manual">Manual only</option>
+                </select>
+              </label>
+              <p className="mt-2 text-xs leading-5 text-white/65">{reviewMode==='manual'?'Keep paper keys and enter missing answers yourself.':
+              'Send unresolved choices and blanks to Gemini when configured. '+(reviewMode==='smart'?'Save matching answers from two checks. Review uncertain answers and undo automatic changes in the question bank.':'Approve matching suggestions in bulk before grading.')}</p>
+            </div>
             <div className="flex items-center gap-1 border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
               {[
                 { key: 'file' as const, label: 'Upload file', icon: FileUp },

@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { SignupClient, SignupFromQuery } from './SignupClient';
 
 export const metadata: Metadata = {
+  robots:{index:false,follow:true},
   title: 'Create an account',
   description:
     'Create a Parikshio student account to join live exams, or request a faculty account for your institute.',

@@ -10,6 +10,8 @@
     "stop": "node scripts/stop-server.mjs",
     "typecheck": "tsc --noEmit",
     "check:ai": "node --import tsx scripts/check-ai.ts",
+    "verify:seo": "node scripts/verify-seo.mjs",
+    "verify:keys": "node --import tsx scripts/verify-key-review.cjs",
     "verify:extraction": "node --import tsx scripts/verify-extraction.ts",
     "verify:grading": "tsx scripts/verify-grading.ts",
     "verify:grading-abuse": "tsx scripts/verify-grading-abuse.ts",

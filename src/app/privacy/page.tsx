@@ -1,14 +1,11 @@
+import { pageMeta } from '@/lib/seo';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LegalPage, type LegalSection } from '@/components/site/LegalPage';
 import { MailLink } from '@/components/site/MailLink';
 import { SITE_DOMAIN } from '@/lib/site';
 
-export const metadata: Metadata = {
-  title: 'Privacy policy',
-  description: 'What Parikshio collects, why, who can see it and how to ask for a copy or deletion of your data.',
-  alternates: { canonical: '/privacy' }
-};
+export const metadata: Metadata = pageMeta('/privacy', 'Privacy policy', 'What Parikshio collects, why, who can see it and how to ask for a copy or deletion of your data.');
 
 const mail = <MailLink />;
 

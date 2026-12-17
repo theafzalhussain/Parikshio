@@ -354,6 +354,7 @@ export default function PaperWorkbenchPage() {
                               · full marks ≥ {minWords} words
                             </span>
                           )}
+                          {q.keyReview?.status==='auto' && <span className="text-xs font-semibold text-emerald-300">{q.keyReview.source==='paper'?'Paper key':'AI checked'}</span>}
                           <KeyStatusBadge status={status} />
                         </div>
 

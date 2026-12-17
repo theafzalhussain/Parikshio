@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { LoginClient, LoginFromQuery } from './LoginClient';
 
 export const metadata: Metadata = {
+  robots:{index:false,follow:true},
   title: 'Log in',
   description: 'Log in to Parikshio. Students join live exams with a code; faculty author, push and grade them.',
   alternates: { canonical: '/login' }

@@ -1511,6 +1511,7 @@ export function parseQuestionPaper(rawText: string): ParseResult {
         truth = !keyText || truth === indicated ? indicated : null;
       }
       if (markedIndexes.length > 1 || (parsed.answer && fromKeyBlock.value && truthFromKey(fromKeyBlock.value,optionTexts) !== truth)) truth = null;
+      if (markedIndexes.length > 1) notes.push('Conflicting answer indicators. Review the original paper.');
       if (keyText && truth === null) notes.push(`Answer key "${keyText.slice(0, 60)}" is not True or False`);
       if (!keyText && truth === null) notes.push('No answer key found; pick True or False manually');
       options = ['True', 'False'];

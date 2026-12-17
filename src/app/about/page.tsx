@@ -1,3 +1,4 @@
+import { pageMeta } from '@/lib/seo';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import {
@@ -36,22 +37,7 @@ import { CONTACT_EMAIL, SITE_DESCRIPTION, SITE_DOMAIN, SITE_NAME, SITE_URL, SOCI
 const DESCRIPTION =
   'Parikshio is free online exam software for universities, colleges, schools and coaching institutes: question papers, live exams on a server-synced timer, instant and AI-assisted grading, and analytics in one workflow.';
 
-export const metadata: Metadata = {
-  title: 'About — free online exams for schools and institutes',
-  description: DESCRIPTION,
-  keywords: [
-    'about Parikshio',
-    'free online exam software India',
-    'school college institute assessment'
-  ],
-  alternates: { canonical: '/about' },
-  openGraph: {
-    title: `About ${SITE_NAME} — free online exam software`,
-    description: DESCRIPTION,
-    url: '/about',
-    type: 'website'
-  }
-};
+export const metadata: Metadata = pageMeta('/about', 'About Parikshio and its online exam platform', DESCRIPTION);
 
 const facts = [
   { value: '5', label: 'question formats' },

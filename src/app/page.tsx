@@ -35,20 +35,15 @@ import { Badge, Panel } from '@/components/ui/Panel';
 import { LinkButton } from '@/components/ui/Button';
 import { cx } from '@/lib/api';
 
+import { GuideLinks } from '@/components/site/GuideLinks';
+import { JsonLd } from '@/components/seo/JsonLd';
+import { SEO_TITLE, softwareJsonLd } from '@/lib/seo';
+import { SITE_DESCRIPTION } from '@/lib/site';
+
 export const metadata: Metadata = {
-  title: {
-    absolute:
-      'Free Online Exam Software for Schools, Colleges & Institutes | Parikshio'
-  },
-  description:
-    'Run free online exams for your school, college or institute. Live or self-paced tests, server-synced timer, auto-grading, OCR paper upload and a live leaderboard — nothing to install.',
-  keywords: [
-    'free online exam software',
-    'online exam for schools',
-    'college online test',
-    'institute mock test platform'
-  ],
-  alternates: { canonical: '/' }
+  title: {absolute: SEO_TITLE},
+  description: SITE_DESCRIPTION,
+  alternates: {canonical:'/'}
 };
 
 /**
@@ -297,6 +292,7 @@ export default function LandingPage() {
     // `overflow-x-clip`, not `overflow-hidden`: hidden makes this wrapper a
     // scroll container, and the sticky header inside it would stop sticking.
     <div className="relative min-h-screen overflow-x-clip">
+      <JsonLd data={softwareJsonLd(faqs)} />
       {/*
         Ambient wash: painted radial gradients over ruled lines. These used to
         be `filter: blur(120px)` boxes, which forced the GPU to re-rasterise a
@@ -328,10 +324,10 @@ export default function LandingPage() {
               </a>
 
               <h1 className="font-display text-[2.85rem] font-normal leading-[1.02] text-white sm:text-[4rem] lg:text-[4.35rem]">
-                Run the exam
-                <br className="hidden sm:block" /> at the speed of{' '}
+                Run online exams
+                <br className="hidden sm:block" /> at your class’s{' '}
                 <span className="relative inline-block">
-                  <span className="gold-text italic">thought.</span>
+                  <span className="gold-text italic">pace.</span>
                   <svg
                     viewBox="0 0 220 12"
                     className="absolute -bottom-2.5 left-0 h-3 w-full"
@@ -757,6 +753,12 @@ export default function LandingPage() {
               </div>
             ))}
           </div>
+        </section>
+
+        <section id="guides" className="mx-auto max-w-7xl px-5 pb-24 sm:px-8">
+          <p className="eyebrow eyebrow-rule">Teacher guides</p>
+          <h2 className="mb-8 mt-4 font-display text-4xl"><Link href="/guides">Plan your first online test</Link></h2>
+          <GuideLinks/>
         </section>
 
         {/* ── FAQ ──────────────────────────────────────────── */}

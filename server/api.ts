@@ -39,6 +39,7 @@ import {
   requestAiEvaluation,
   type BulkScope
 } from './grading';
+import { enqueueReview, undoable, writeKey } from './keyQueue';
 import { needsKey, recoverKeys } from './keyRecovery';
 import { GeminiError } from './gemini';
 import { generateQuestionPaper } from './paperGenerator';
@@ -1196,6 +1197,10 @@ api.patch('/questions/:id', authenticate, requireRole('admin'), (req: AuthedRequ
   if (error) return res.status(400).json({ error });
   const before = keySignature(question);
   if (question.points !== Number(merged.points)) question.marksSource = 'teacher';
+  if (question.type !== merged.type || question.prompt !== merged.prompt ||
+      JSON.stringify(question.options)!==JSON.stringify(merged.options) ||
+      question.correctOptionIndex!==merged.correctOptionIndex ||
+      JSON.stringify(question.acceptedAnswers)!==JSON.stringify(merged.acceptedAnswers)) question.keyReview=undefined;
   Object.assign(question, questionFieldsFrom(merged, keyRule));
   persist('questions', asPersistable(question));
   // Answers recorded before this edit were marked against the old key. Nothing
@@ -1297,6 +1302,10 @@ api.post('/questions/bulk-update', authenticate, requireRole('admin'), (req: Aut
     }
     const before = keySignature(question);
     if (question.points !== Number(merged.points)) question.marksSource = 'teacher';
+  if (question.type !== merged.type || question.prompt !== merged.prompt ||
+      JSON.stringify(question.options)!==JSON.stringify(merged.options) ||
+      question.correctOptionIndex!==merged.correctOptionIndex ||
+      JSON.stringify(question.acceptedAnswers)!==JSON.stringify(merged.acceptedAnswers)) question.keyReview=undefined;
   Object.assign(question, questionFieldsFrom(merged, keyRule));
     persist('questions', asPersistable(question));
     // A bulk change of marks changes what every recorded answer is worth, so
@@ -1315,6 +1324,7 @@ const upload = multer({
 });
 
 interface ImportArgs {
+  reviewMode?: unknown;
   fileName: string;
   kind: PaperKind;
   text: string;
@@ -1395,6 +1405,7 @@ function importPaper(args: ImportArgs):
       sourcePaperId: paperId,
       sourcePaperName: paperName,
       marksSource: q.marksSource,
+      keyConflict:q.notes.some(note=>/Conflicting|more than one entry|could not be matched|is not True or False/i.test(note)),
       sourceIndex: q.number || index + 1
     };
   });
@@ -1421,6 +1432,8 @@ function importPaper(args: ImportArgs):
   };
   store.papers.push(paper);
   persist('papers', asPersistable(paper));
+  if(config.gemini.enabled && (args.reviewMode==='smart' || args.reviewMode==='suggest'))
+    enqueueReview(questions,args.reviewMode);
   // Only the uploader hears about their own import.
   emitUser(args.user.id, 'paper:imported', {
     paperId: paper.id,
@@ -1467,6 +1480,7 @@ api.post(
     }
 
     const result = importPaper({
+    reviewMode:req.body?.reviewMode,
       fileName: file.originalname,
       kind,
       text: extraction.text,
@@ -1496,6 +1510,7 @@ api.post('/papers/text', authenticate, requireRole('admin'), (req: AuthedRequest
     return res.status(400).json({ error: 'Paste at least a few questions to import.' });
   }
   const result = importPaper({
+    reviewMode:req.body?.reviewMode,
     fileName: `${(name || 'Pasted paper').toString().slice(0, 60)}.txt`,
     kind: 'text',
     text: String(text),
@@ -1606,6 +1621,36 @@ const keyLimiter = createRateLimiter({
   keyFor: req => (req as AuthedRequest).user?.id ?? clientIp(req),
   message:'Please wait a minute before reviewing more answers.'
 });
+api.post('/questions/key-review', authenticate, requireRole('admin'), keyLimiter, (req:AuthedRequest,res)=>{
+  const {ids,action}=req.body??{};
+  if(!Array.isArray(ids)||!ids.length||ids.length>1000||new Set(ids).size!==ids.length ||
+    !['smart','suggest','approve','undo','retry'].includes(action)) return res.status(400).json({error:'Choose 1 to 1000 questions and a review action.'});
+  const selected=ids.map(id=>myQuestion(req,id));
+  if(selected.some(q=>!q)) return res.status(404).json({error:'Question not found.'});
+  const rows=selected as Question[];
+  if(action==='smart'||action==='suggest'||action==='retry'){
+    const ready=rows.filter(q=>needsKey(q)&&q.keyReview?.status!=='queued' && (action!=='retry'||q.keyReview?.status==='failed'));
+    if(action==='retry'){
+      for(const mode of ['smart','suggest'] as const)
+        enqueueReview(ready.filter(q=>q.keyReview?.status==='failed' && q.keyReview.mode===mode),mode);
+    } else enqueueReview(ready,action);
+    return res.json({count:ready.length});
+  }
+  let count=0;
+  for(const q of rows){
+    const state=q.keyReview;
+    if(!state || state.answer!==req.body?.expected?.[q.id]) continue;
+    if(action==='undo' && undoable(q)){
+      writeKey(q,'',{...state,status:'verified',mode:'suggest'});
+      count++;
+    } else if(action==='approve' && needsKey(q) && state.status==='verified' && state.answer){
+      writeKey(q,state.answer);
+      count++;
+    }
+  }
+  res.json({count});
+});
+
 api.post('/questions/recover-keys', authenticate, requireRole('admin'), keyLimiter,
   asyncRoute(async (req: AuthedRequest,res) => {
     const ids = req.body?.ids;
